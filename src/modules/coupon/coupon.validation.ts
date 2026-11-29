@@ -11,8 +11,9 @@ const base = {
   discountType: z.enum(['PERCENT', 'FLAT']),
   discountValue: z.coerce.number().int().positive(),
   scope: z.enum(['ORDER', 'SERVICE', 'PRODUCT']).optional(),
-  serviceId: z.string().min(1).optional(),
-  productId: z.string().min(1).optional(),
+  // The apps send null (not omit) these for an order-wide coupon.
+  serviceId: z.string().min(1).nullish(),
+  productId: z.string().min(1).nullish(),
   minOrderMinor: z.coerce.number().int().min(0).optional(),
   maxDiscountMinor: z.coerce.number().int().positive().optional(),
   expiresAt: z.string().datetime().optional(),
@@ -25,7 +26,7 @@ const percentGuard = (data: { discountType: string; discountValue?: number }) =>
   data.discountType !== 'PERCENT' || (data.discountValue ?? 0) <= 100;
 
 // A SERVICE/PRODUCT scope must name which one; ORDER doesn't need either.
-const scopeGuard = (data: { scope?: string; serviceId?: string; productId?: string }) => {
+const scopeGuard = (data: { scope?: string; serviceId?: string | null; productId?: string | null }) => {
   if (data.scope === 'SERVICE') return !!data.serviceId;
   if (data.scope === 'PRODUCT') return !!data.productId;
   return true;
