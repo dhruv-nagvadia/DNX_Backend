@@ -11,7 +11,7 @@ async function openCounts(businessIds: string[]) {
   const [bookings, orders] = await Promise.all([
     prisma.booking.groupBy({
       by: ['providerId'],
-      where: { providerId: { in: businessIds }, status: { in: [...OPEN_BOOKING] } },
+      where: { providerId: { in: businessIds }, unpaidHold: false, status: { in: [...OPEN_BOOKING] } },
       _count: { _all: true },
     }),
     prisma.order.groupBy({

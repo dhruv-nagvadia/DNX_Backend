@@ -38,6 +38,8 @@ const bookingSelect = {
   cancelReason: true,
   serviceAddressLine: true,
   travelFeeMinor: true,
+  serviceLabel: true,
+  items: { select: { id: true, serviceId: true, name: true, priceMinor: true, durationMin: true } },
   service: {
     select: { id: true, name: true, durationMin: true, travelRequired: true, imageUrl: true },
   },
@@ -80,6 +82,8 @@ const providerBookingSelect = {
   discountMinor: true,
   couponCode: true,
   createdAt: true,
+  serviceLabel: true,
+  items: { select: { id: true, serviceId: true, name: true, priceMinor: true, durationMin: true } },
   service: { select: { name: true, durationMin: true } },
   user: { select: { fullName: true, phone: true } },
 } satisfies Prisma.BookingSelect;
@@ -89,6 +93,30 @@ const ownerBookingSelect = {
   ...providerBookingSelect,
   provider: { select: { id: true, businessName: true } },
 } satisfies Prisma.BookingSelect;
+
+/**
+ * What the apps display for a booking that covers several services: the name
+ * becomes "Haircut + Beard" and the duration the total, so every screen that
+ * only knows "the service" (provider dashboard, cards, reminders) stays right.
+ * `items` carries the per-service breakdown for screens that want it.
+ */
+function present<
+  T extends {
+    serviceLabel: string | null;
+    items: { durationMin: number }[];
+    service: { name: string; durationMin: number };
+  },
+>(b: T): T {
+  if (!b.serviceLabel || b.items.length < 2) return b;
+  return {
+    ...b,
+    service: {
+      ...b.service,
+      name: b.serviceLabel,
+      durationMin: b.items.reduce((sum, i) => sum + i.durationMin, 0),
+    },
+  };
+}
 
 // Allowed provider-driven status transitions (others are terminal).
 const PROVIDER_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
@@ -106,6 +134,177 @@ const PROVIDER_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
 // escalates the warning to mention charges/blocking.
 const NO_SHOW_WARNING_THRESHOLD = 3;
 
+// How long a slot is held for a customer who is paying online (extended when
+// the payment sheet opens). An unpaid hold is released after this.
+export const HOLD_MS = 15 * 60 * 1000;
+const HOLD_RELEASED_REASON = 'Payment not completed';
+
+/** Where bookings that are really on the books (not a hold awaiting payment) are filtered. */
+const NOT_A_HOLD = { unpaidHold: false } as const;
+
+/**
+ * Gives a hold's slot back: the booking is cancelled (and stays flagged so it
+ * is never listed anywhere) and any coupon it claimed is returned. Only acts
+ * on a still-unpaid hold, so a payment landing at the same moment wins.
+ */
+async function releaseHold(bookingId: string): Promise<boolean> {
+  const claimed = await prisma.booking.updateMany({
+    where: { id: bookingId, unpaidHold: true, status: 'PENDING', amountPaidMinor: 0 },
+    data: { status: 'CANCELLED', cancelReason: HOLD_RELEASED_REASON },
+  });
+  if (claimed.count === 0) return false;
+  const b = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: { providerId: true, couponCode: true },
+  });
+  if (b?.couponCode) {
+    const own = await prisma.coupon.updateMany({
+      where: { providerId: b.providerId, code: b.couponCode, usedCount: { gt: 0 } },
+      data: { usedCount: { decrement: 1 } },
+    });
+    if (own.count === 0) {
+      await prisma.platformCoupon.updateMany({
+        where: { code: b.couponCode, usedCount: { gt: 0 } },
+        data: { usedCount: { decrement: 1 } },
+      });
+    }
+  }
+  return true;
+}
+
+/** Releases every hold whose time ran out (optionally just one business's). */
+async function releaseExpiredHolds(providerId?: string): Promise<number> {
+  const due = await prisma.booking.findMany({
+    where: {
+      unpaidHold: true,
+      status: 'PENDING',
+      holdExpiresAt: { lt: new Date() },
+      ...(providerId ? { providerId } : {}),
+    },
+    select: { id: true, userId: true, razorpayOrderId: true },
+    take: 200,
+  });
+  let released = 0;
+  for (const h of due) {
+    // The customer may have paid and then closed the app before it could tell
+    // us — ask the gateway before giving the slot away (a paid hold is finalized).
+    if (h.razorpayOrderId) {
+      try {
+        const { paymentService } = await import('@/modules/payment/payment.service');
+        const synced = await paymentService.syncPayment(h.userId, h.id);
+        if (synced.paymentStatus === 'PAID' || synced.paymentStatus === 'PARTIAL') continue;
+      } catch {
+        // Can't verify right now — keep the hold; the next tick tries again.
+        continue;
+      }
+    }
+    if (await releaseHold(h.id)) released += 1;
+  }
+  return released;
+}
+
+/** Tells the business (and customer) about a booking that is now really on the books. */
+async function announceNewBooking(bookingId: string) {
+  const b = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: {
+      id: true,
+      serviceLabel: true,
+      service: { select: { name: true } },
+      provider: { select: { userId: true } },
+    },
+  });
+  if (!b) return;
+  await notificationService.notify({
+    userId: b.provider.userId,
+    type: 'BOOKING_PLACED',
+    title: 'New booking',
+    body: `New booking request for ${b.serviceLabel ?? b.service.name}`,
+    entityType: 'BOOKING',
+    entityId: b.id,
+  });
+  emailBookingEvent(b.id, { kind: 'created' });
+}
+
+/**
+ * Called once an online payment for a held booking is confirmed: the hold
+ * becomes a real (pending-confirmation) booking and everyone is told. If the
+ * hold had already timed out and the slot was taken meanwhile, the payment is
+ * refunded instead.
+ */
+async function finalizeAfterPayment(bookingId: string): Promise<void> {
+  const claimed = await prisma.booking.updateMany({
+    where: { id: bookingId, unpaidHold: true },
+    data: { unpaidHold: false, holdExpiresAt: null },
+  });
+  if (claimed.count === 0) return; // not a hold (cash / already finalized)
+
+  const b = await prisma.booking.findUnique({
+    where: { id: bookingId },
+    select: {
+      id: true,
+      userId: true,
+      providerId: true,
+      status: true,
+      startTime: true,
+      endTime: true,
+      amountPaidMinor: true,
+      paymentRef: true,
+      serviceLabel: true,
+      service: { select: { name: true } },
+    },
+  });
+  if (!b) return;
+  if (b.status !== 'CANCELLED') {
+    await announceNewBooking(b.id);
+    return;
+  }
+
+  // The hold timed out before the payment arrived — take the slot back if it is still free.
+  const overlapping = await prisma.booking.findFirst({
+    where: {
+      providerId: b.providerId,
+      id: { not: b.id },
+      status: { not: 'CANCELLED' },
+      startTime: { lt: b.endTime },
+      endTime: { gt: b.startTime },
+    },
+    select: { id: true },
+  });
+  if (!overlapping) {
+    try {
+      await prisma.booking.update({
+        where: { id: b.id },
+        data: { status: 'PENDING', cancelReason: null },
+      });
+      await announceNewBooking(b.id);
+      return;
+    } catch (err) {
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+    }
+  }
+  // Slot lost — give the money back.
+  const refund = Math.max(0, b.amountPaidMinor);
+  const refunded = refund > 0 ? await refundPayment(b.paymentRef, refund) : false;
+  await prisma.booking.update({
+    where: { id: b.id },
+    data: {
+      cancelReason: 'Slot no longer available — payment refunded',
+      ...(refunded ? { paymentStatus: 'REFUNDED' as const } : {}),
+    },
+  });
+  await notificationService.notify({
+    userId: b.userId,
+    type: 'BOOKING_STATUS',
+    title: 'Booking not confirmed',
+    body: `Your payment for ${b.serviceLabel ?? b.service.name} arrived after the slot was released and it was taken by someone else. ${
+      refunded ? `${formatINR(refund)} has been refunded.` : 'Your refund is being processed.'
+    }`,
+    entityType: 'BOOKING',
+    entityId: b.id,
+  });
+}
+
 /** Books a service slot for the customer. */
 async function create(userId: string, input: CreateBookingInput) {
   // A business an admin has blocked (or whose owner is blocked) takes no new bookings.
@@ -120,10 +319,24 @@ async function create(userId: string, input: CreateBookingInput) {
     );
   }
 
-  const service = await prisma.service.findUnique({ where: { id: input.serviceId } });
-  if (!service || service.providerId !== input.providerId || !service.isActive) {
-    throw ApiError.badRequest('That service is not available');
+  // One or several services in a single booking.
+  const wantedIds = Array.from(
+    new Set(input.serviceIds?.length ? input.serviceIds : input.serviceId ? [input.serviceId] : []),
+  );
+  if (wantedIds.length === 0) throw ApiError.badRequest('Pick at least one service');
+  const found = await prisma.service.findMany({ where: { id: { in: wantedIds } } });
+  const services = wantedIds.flatMap((id) => found.filter((s) => s.id === id));
+  if (
+    services.length !== wantedIds.length ||
+    services.some((s) => s.providerId !== input.providerId || !s.isActive)
+  ) {
+    throw ApiError.badRequest(
+      wantedIds.length > 1 ? 'One of those services is not available' : 'That service is not available',
+    );
   }
+  // The first pick is the booking's primary service (kept on Booking.serviceId).
+  const service = services[0];
+  const serviceLabel = services.length > 1 ? services.map((s) => s.name).join(' + ') : null;
 
   const method = input.paymentMethod ?? 'ONLINE';
   if (method === 'CASH') {
@@ -135,8 +348,12 @@ async function create(userId: string, input: CreateBookingInput) {
     }
   }
   if (method === 'PARTIAL') {
-    if (!service.partialPayEnabled) {
-      throw ApiError.badRequest('Partial payment isn’t available for this service.');
+    if (services.some((s) => !s.partialPayEnabled)) {
+      throw ApiError.badRequest(
+        services.length > 1
+          ? 'Partial payment isn’t available for one of these services.'
+          : 'Partial payment isn’t available for this service.',
+      );
     }
     const partialProvider = await prisma.provider.findUnique({
       where: { id: input.providerId },
@@ -153,7 +370,8 @@ async function create(userId: string, input: CreateBookingInput) {
   let serviceAddressLine: string | null = null;
   let serviceLat: number | null = null;
   let serviceLng: number | null = null;
-  if (service.travelRequired) {
+  const travelServices = services.filter((s) => s.travelRequired);
+  if (travelServices.length > 0) {
     if (!input.serviceAddress) {
       throw ApiError.badRequest('Choose an address for this on-location service.');
     }
@@ -173,7 +391,10 @@ async function create(userId: string, input: CreateBookingInput) {
             input.serviceAddress.longitude,
           )
         : 0;
-    travelFeeMinor = service.travelBaseFeeMinor + Math.round(service.travelPerKmMinor * distanceKm);
+    // One trip covers every on-location service, so charge the highest single fee, not the sum.
+    travelFeeMinor = Math.max(
+      ...travelServices.map((s) => s.travelBaseFeeMinor + Math.round(s.travelPerKmMinor * distanceKm)),
+    );
     serviceAddressLine = input.serviceAddress.line;
     serviceLat = input.serviceAddress.latitude ?? null;
     serviceLng = input.serviceAddress.longitude ?? null;
@@ -183,18 +404,46 @@ async function create(userId: string, input: CreateBookingInput) {
   if (Number.isNaN(start.getTime())) throw ApiError.badRequest('Invalid start time');
   if (start.getTime() < Date.now()) throw ApiError.badRequest('Pick a time in the future');
 
-  const end = new Date(start.getTime() + service.durationMin * 60_000);
+  const totalDurationMin = services.reduce((sum, s) => sum + s.durationMin, 0);
+  const end = new Date(start.getTime() + totalDurationMin * 60_000);
 
-  // Apply a coupon (if any) to the service price; the discount comes off the total.
+  // A longer (multi-service) booking can overlap a neighbour even when its start
+  // time is free — the unique (provider, startTime) index alone wouldn't catch that.
+  // Timed-out holds, and this customer's own earlier unpaid attempt at this
+  // business (they went back and tried again), shouldn't block the slot.
+  await releaseExpiredHolds(input.providerId);
+  const ownHolds = await prisma.booking.findMany({
+    where: { userId, providerId: input.providerId, unpaidHold: true, status: 'PENDING' },
+    select: { id: true },
+  });
+  for (const { id } of ownHolds) await releaseHold(id);
+
+  const overlapping = await prisma.booking.findFirst({
+    where: {
+      providerId: input.providerId,
+      status: { not: 'CANCELLED' },
+      startTime: { lt: end },
+      endTime: { gt: start },
+    },
+    select: { id: true },
+  });
+  if (overlapping) throw ApiError.conflict('That slot was just taken. Please pick another time.');
+
+  // Apply a coupon (if any) to the services' price; the discount comes off the total.
   // Checked against this business's own coupons first, then platform-wide ones.
-  const subtotal = service.priceMinor;
+  const subtotal = services.reduce((sum, s) => sum + s.priceMinor, 0);
   let discountMinor = 0;
   let appliedCoupon: ResolvedCheckoutCoupon | null = null;
   if (input.couponCode) {
     appliedCoupon = await platformCouponService.resolveCheckoutCoupon(
       input.providerId,
       input.couponCode,
-      { subtotalMinor: subtotal, serviceId: service.id, categoryId: service.categoryId },
+      {
+        subtotalMinor: subtotal,
+        serviceId: service.id,
+        services: services.map((s) => ({ serviceId: s.id, lineTotalMinor: s.priceMinor })),
+        categoryId: service.categoryId,
+      },
       'BOOKING',
     );
     discountMinor = appliedCoupon.discountMinor;
@@ -202,6 +451,8 @@ async function create(userId: string, input: CreateBookingInput) {
   // Travel fee is a separate surcharge, added after the (service-only) discount.
   const total = subtotal - discountMinor + travelFeeMinor;
   const commissionBps = await commissionService.rateBpsFor(input.providerId);
+  // Pay-online bookings are only a hidden slot hold until the payment is confirmed.
+  const needsPayment = (method === 'ONLINE' || method === 'PARTIAL') && total > 0;
 
   let booking;
   try {
@@ -211,6 +462,15 @@ async function create(userId: string, input: CreateBookingInput) {
           userId,
           providerId: input.providerId,
           serviceId: service.id,
+          serviceLabel,
+          items: {
+            create: services.map((s) => ({
+              serviceId: s.id,
+              name: s.name,
+              priceMinor: s.priceMinor,
+              durationMin: s.durationMin,
+            })),
+          },
           startTime: start,
           endTime: end,
           status: 'PENDING',
@@ -227,6 +487,8 @@ async function create(userId: string, input: CreateBookingInput) {
           // The platform's cut is fixed now, so a later rate change never
           // rewrites what this booking was agreed under.
           commissionBps,
+          unpaidHold: needsPayment,
+          holdExpiresAt: needsPayment ? new Date(Date.now() + HOLD_MS) : null,
         },
         select: bookingSelect,
       });
@@ -243,37 +505,25 @@ async function create(userId: string, input: CreateBookingInput) {
     throw err;
   }
 
-  // Notify the business owner about the new booking request.
-  const owner = await prisma.provider.findUnique({
-    where: { id: input.providerId },
-    select: { userId: true },
-  });
-  if (owner) {
-    await notificationService.notify({
-      userId: owner.userId,
-      type: 'BOOKING_PLACED',
-      title: 'New booking',
-      body: `New booking request for ${service.name}`,
-      entityType: 'BOOKING',
-      entityId: booking.id,
-    });
-  }
-  emailBookingEvent(booking.id, { kind: 'created' });
+  // Cash bookings are on the books straight away; online ones are announced once paid.
+  if (!needsPayment) await announceNewBooking(booking.id);
 
-  return booking;
+  return present(booking);
 }
 
 /** The logged-in customer's bookings (newest first). */
 async function listMine(userId: string) {
-  return prisma.booking.findMany({
-    where: { userId },
+  const rows = await prisma.booking.findMany({
+    where: { userId, ...NOT_A_HOLD },
     orderBy: { startTime: 'desc' },
     select: bookingSelect,
   });
+  return rows.map(present);
 }
 
 /** Upcoming booked intervals for a provider — used to compute availability. */
 async function bookedSlots(providerId: string) {
+  await releaseExpiredHolds(providerId);
   return prisma.booking.findMany({
     where: {
       providerId,
@@ -287,20 +537,22 @@ async function bookedSlots(providerId: string) {
 
 /** Bookings for one of a provider's businesses (provider dashboard). */
 async function listForProvider(providerId: string) {
-  return prisma.booking.findMany({
-    where: { providerId },
+  const rows = await prisma.booking.findMany({
+    where: { providerId, ...NOT_A_HOLD },
     orderBy: { startTime: 'desc' },
     select: providerBookingSelect,
   });
+  return rows.map(present);
 }
 
 /** Every booking across all businesses owned by this provider (dashboard). */
 async function listForOwner(userId: string) {
-  return prisma.booking.findMany({
-    where: { provider: { userId } },
+  const rows = await prisma.booking.findMany({
+    where: { provider: { userId }, ...NOT_A_HOLD },
     orderBy: { startTime: 'desc' },
     select: ownerBookingSelect,
   });
+  return rows.map(present);
 }
 
 /** Provider changes a booking's status (confirm / complete / cancel). */
@@ -387,7 +639,7 @@ async function updateStatus(
     });
   }
 
-  return updated;
+  return present(updated);
 }
 
 /** Customer-facing refund line for a cancellation email (none when nothing was paid). */
@@ -431,7 +683,7 @@ async function expireUnconfirmed(bookingId: string): Promise<boolean> {
     await prisma.booking.update({ where: { id: bookingId }, data: { paymentStatus: 'REFUNDED' } });
   }
 
-  let body = `Your booking for ${booking.service.name} was cancelled because the business didn't confirm it in time`;
+  let body = `Your booking for ${booking.serviceLabel ?? booking.service.name} was cancelled because the business didn't confirm it in time`;
   if (refund > 0) {
     body += refunded
       ? ` — ${formatINR(refund)} has been refunded`
@@ -450,7 +702,7 @@ async function expireUnconfirmed(bookingId: string): Promise<boolean> {
     type: 'BOOKING_CANCELLED',
     title: 'Booking expired',
     body:
-      `A booking for ${booking.service.name} was cancelled automatically — it wasn't confirmed before its start time` +
+      `A booking for ${booking.serviceLabel ?? booking.service.name} was cancelled automatically — it wasn't confirmed before its start time` +
       (refund > 0 ? ` (${formatINR(refund)} ${refunded ? 'refunded' : 'refund pending'})` : ''),
     entityType: 'BOOKING',
     entityId: bookingId,
@@ -465,6 +717,14 @@ async function cancelByCustomer(userId: string, bookingId: string) {
   if (!booking || booking.userId !== userId) throw ApiError.notFound('Booking not found');
   if (booking.status !== 'PENDING' && booking.status !== 'CONFIRMED') {
     throw ApiError.badRequest('This booking can no longer be cancelled.');
+  }
+
+  // Backing out of the payment step: the booking only ever existed as a hidden
+  // hold, so just give the slot back — no notifications, emails or refunds.
+  if (booking.unpaidHold) {
+    await releaseHold(bookingId);
+    const released = await prisma.booking.findUnique({ where: { id: bookingId }, select: bookingSelect });
+    return present(released!);
   }
 
   // Cancelling after the appointment's start time forfeits the payment —
@@ -539,7 +799,7 @@ async function cancelByCustomer(userId: string, bookingId: string) {
     });
   }
 
-  return updated;
+  return present(updated);
 }
 
 /** Customer moves their booking to a new time (same service). */
@@ -557,7 +817,20 @@ async function rescheduleByCustomer(userId: string, bookingId: string, startTime
   if (Number.isNaN(start.getTime())) throw ApiError.badRequest('Invalid start time');
   if (start.getTime() < Date.now()) throw ApiError.badRequest('Pick a time in the future');
 
-  const end = new Date(start.getTime() + booking.service.durationMin * 60_000);
+  // Keep the booking's own length — it may cover several services.
+  const end = new Date(start.getTime() + (booking.endTime.getTime() - booking.startTime.getTime()));
+
+  const overlapping = await prisma.booking.findFirst({
+    where: {
+      providerId: booking.providerId,
+      id: { not: bookingId },
+      status: { not: 'CANCELLED' },
+      startTime: { lt: end },
+      endTime: { gt: start },
+    },
+    select: { id: true },
+  });
+  if (overlapping) throw ApiError.conflict('That slot was just taken. Please pick another time.');
 
   let updated;
   try {
@@ -590,17 +863,20 @@ async function rescheduleByCustomer(userId: string, bookingId: string, startTime
       userId: owner.userId,
       type: 'BOOKING_PLACED',
       title: 'Booking rescheduled',
-      body: `A customer moved their ${booking.service.name} booking to ${formatDateTimeIST(start)} — please confirm the new time`,
+      body: `A customer moved their ${booking.serviceLabel ?? booking.service.name} booking to ${formatDateTimeIST(start)} — please confirm the new time`,
       entityType: 'BOOKING',
       entityId: bookingId,
     });
   }
   emailBookingEvent(bookingId, { kind: 'rescheduledByCustomer', previousStart: booking.startTime });
 
-  return updated;
+  return present(updated);
 }
 
 export const bookingService = {
+  releaseHold,
+  releaseExpiredHolds,
+  finalizeAfterPayment,
   create,
   listMine,
   bookedSlots,

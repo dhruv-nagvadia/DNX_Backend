@@ -80,6 +80,16 @@ export const validateCouponSchema = z.object({
     code: z.string().trim().min(1),
     subtotalMinor: z.coerce.number().int().min(0),
     serviceId: z.string().min(1).optional(),
+    // Every service in the booking (multi-service) — lets a SERVICE-scoped code
+    // discount just its own service.
+    services: z
+      .array(
+        z.object({
+          serviceId: z.string().min(1),
+          lineTotalMinor: z.coerce.number().int().min(0),
+        }),
+      )
+      .optional(),
     items: z
       .array(
         z.object({

@@ -24,8 +24,11 @@ export interface CouponContext {
   // Whole-order/booking subtotal (used for ORDER scope, and as the amount a
   // SERVICE-scoped discount is computed against — a booking is one service).
   subtotalMinor: number;
-  // The service being booked (bookings only).
+  // The service being booked (bookings only) — the first one when several.
   serviceId?: string;
+  // Every service in a booking with its price, so a SERVICE-scoped coupon
+  // discounts just that service's line (like `items` does for products).
+  services?: { serviceId: string; lineTotalMinor: number }[];
   // Order line items, so a PRODUCT-scoped coupon discounts just that line.
   items?: { productId: string; lineTotalMinor: number }[];
 }
@@ -70,6 +73,10 @@ export function evaluateCoupon(
   }
 
   if (coupon.scope === 'SERVICE') {
+    const line = ctx.services?.find((l) => l.serviceId === coupon.serviceId);
+    if (line) {
+      return { discountMinor: computeDiscount(coupon, line.lineTotalMinor) };
+    }
     if (!ctx.serviceId || ctx.serviceId !== coupon.serviceId) {
       return { discountMinor: 0, error: 'This code only applies to a specific service.' };
     }

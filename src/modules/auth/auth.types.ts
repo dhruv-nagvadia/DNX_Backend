@@ -26,6 +26,9 @@ export interface AuthResult extends AuthTokens {
   email: string;
   fullName: string;
   role: Role;
+  phone: string | null;
+  avatarUrl: string | null;
+  createdAt: Date;
   postalCode: string | null;
   city: string | null;
   state: string | null;

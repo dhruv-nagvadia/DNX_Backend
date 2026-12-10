@@ -5,6 +5,7 @@ import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
 import { isRazorpayConfigured, razorpay, refundPayment } from '@/lib/razorpay';
 import { orderService, OrderPlan } from '@/modules/order/order.service';
+import { bookingService, HOLD_MS } from '@/modules/booking/booking.service';
 import { CartCheckoutInput, CreateOrderInput } from '@/modules/order/order.types';
 import { commissionService } from '@/modules/commission/commission.service';
 import { notificationService, formatINR } from '@/modules/notification/notification.service';
@@ -38,7 +39,13 @@ function chargeFor(booking: OwnedBooking): number {
 
 async function getPayableBooking(userId: string, bookingId: string) {
   const booking = await getOwnedBooking(userId, bookingId);
-  if (booking.status === 'CANCELLED') throw ApiError.badRequest('This booking was cancelled');
+  if (booking.status === 'CANCELLED') {
+    throw ApiError.badRequest(
+      booking.unpaidHold
+        ? 'Your slot was released because the payment wasn’t completed in time. Please book again.'
+        : 'This booking was cancelled',
+    );
+  }
   if (booking.paymentMethod === 'CASH') {
     throw ApiError.badRequest('This is a cash booking — pay at the venue.');
   }
@@ -70,6 +77,9 @@ async function markPaid(bookingId: string, paidMinor: number, paymentRef: string
       ...(online ? await commissionService.onlinePaymentFields(paidMinor) : {}),
     },
   });
+  // A booking that was only a hold while the customer paid becomes real now —
+  // this is what tells the business and emails the customer.
+  await bookingService.finalizeAfterPayment(bookingId);
 }
 
 /**
@@ -531,6 +541,12 @@ async function createPaymentOrder(userId: string, bookingId: string) {
   const currency = booking.currency ?? 'INR';
 
   if (!isRazorpayConfigured()) {
+    if (booking.unpaidHold) {
+      await prisma.booking.update({
+        where: { id: booking.id },
+        data: { holdExpiresAt: new Date(Date.now() + HOLD_MS) },
+      });
+    }
     return { simulated: true as const, amount, currency };
   }
 
@@ -543,7 +559,11 @@ async function createPaymentOrder(userId: string, bookingId: string) {
 
   await prisma.booking.update({
     where: { id: booking.id },
-    data: { razorpayOrderId: String(rzpOrder.id) },
+    data: {
+      razorpayOrderId: String(rzpOrder.id),
+      // Paying is under way — keep the slot held while the sheet is open.
+      ...(booking.unpaidHold ? { holdExpiresAt: new Date(Date.now() + HOLD_MS) } : {}),
+    },
   });
 
   return {

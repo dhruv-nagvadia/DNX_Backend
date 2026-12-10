@@ -41,7 +41,7 @@ const PAYMENT_LABEL: Record<string, string> = {
 };
 
 async function load(bookingId: string) {
-  return prisma.booking.findUnique({
+  const b = await prisma.booking.findUnique({
     where: { id: bookingId },
     select: {
       id: true,
@@ -52,6 +52,7 @@ async function load(bookingId: string) {
       paymentMethod: true,
       cancelReason: true,
       serviceAddressLine: true,
+      serviceLabel: true,
       service: { select: { name: true } },
       user: { select: { email: true, fullName: true, phone: true } },
       provider: {
@@ -66,6 +67,8 @@ async function load(bookingId: string) {
       },
     },
   });
+  // A multi-service booking reads "Haircut + Beard" everywhere below.
+  return b && b.serviceLabel ? { ...b, service: { ...b.service, name: b.serviceLabel } } : b;
 }
 
 type LoadedBooking = NonNullable<Awaited<ReturnType<typeof load>>>;

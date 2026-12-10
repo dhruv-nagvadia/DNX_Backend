@@ -23,24 +23,54 @@ function signTokens(payload: AuthPayload): AuthTokens {
   return { accessToken, refreshToken };
 }
 
+/** Emails are matched ignoring case and stray spaces, so "Foo@x.com" and "foo@x.com" are one account. */
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/** The account of this type that owns the email (case-insensitive), if any. */
+function findAccountByEmail(email: string, role: Role) {
+  return prisma.user.findFirst({ where: { email: { equals: normalizeEmail(email), mode: 'insensitive' }, role } });
+}
+
+/**
+ * Is this phone number already on another live account of the same type? Compared on the
+ * last 10 digits, so "+91 98765 43210" and "9876543210" count as the same number.
+ */
+async function isPhoneTaken(phone: string, role: Role, exceptUserId?: string): Promise<boolean> {
+  const digits = phone.replace(/\D/g, '').slice(-10);
+  if (digits.length < 8) return false;
+  const found = await prisma.user.findFirst({
+    where: {
+      role,
+      isActive: true,
+      phone: { endsWith: digits },
+      ...(exceptUserId ? { NOT: { id: exceptUserId } } : {}),
+    },
+    select: { id: true },
+  });
+  return !!found;
+}
+
+const EMAIL_TAKEN = 'An account with this email already exists';
+const BUSINESS_EMAIL_TAKEN = 'A business account with this email already exists';
+const PHONE_TAKEN = 'An account with this phone number already exists';
+
 async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
   // Uniqueness is per (email, role): the same email can be a customer AND a
-  // provider as two independent accounts.
-  const existing = await prisma.user.findUnique({
-    where: { email_role: { email: input.email, role } },
-  });
-  if (existing) {
-    throw ApiError.conflict(
-      role === Role.PROVIDER
-        ? 'A business account with this email already exists'
-        : 'An account with this email already exists',
-    );
+  // provider as two independent accounts. The phone number is held to the same rule.
+  const email = normalizeEmail(input.email);
+  if (await findAccountByEmail(email, role)) {
+    throw ApiError.conflict(role === Role.PROVIDER ? BUSINESS_EMAIL_TAKEN : EMAIL_TAKEN);
+  }
+  if (input.phone && (await isPhoneTaken(input.phone, role))) {
+    throw ApiError.conflict(PHONE_TAKEN);
   }
 
   const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
   const user = await prisma.user.create({
     data: {
-      email: input.email,
+      email,
       passwordHash,
       fullName: input.fullName,
       phone: input.phone,
@@ -58,6 +88,9 @@ async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
     email: user.email,
     fullName: user.fullName,
     role: user.role,
+    phone: user.phone,
+    avatarUrl: user.avatarUrl,
+    createdAt: user.createdAt,
     postalCode: user.postalCode,
     city: user.city,
     state: user.state,
@@ -67,9 +100,7 @@ async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
 async function login(input: LoginInput, role: Role): Promise<AuthResult> {
   // Scoped to the audience: a customer login only matches USER accounts, a
   // provider login only matches PROVIDER accounts.
-  const user = await prisma.user.findUnique({
-    where: { email_role: { email: input.email, role } },
-  });
+  const user = await findAccountByEmail(input.email, role);
   if (!user || !user.isActive) throw ApiError.unauthorized('Invalid credentials');
   if (user.isBlocked) throw ApiError.forbidden('Your account has been blocked. Contact support.');
 
@@ -83,6 +114,9 @@ async function login(input: LoginInput, role: Role): Promise<AuthResult> {
     email: user.email,
     fullName: user.fullName,
     role: user.role,
+    phone: user.phone,
+    avatarUrl: user.avatarUrl,
+    createdAt: user.createdAt,
     postalCode: user.postalCode,
     city: user.city,
     state: user.state,
@@ -139,13 +173,26 @@ async function updateMe(
     avatarUrl?: string;
   },
 ) {
+  // Changing the email/phone must not collide with another account of the same type.
+  if (input.email !== undefined || input.phone !== undefined) {
+    const me = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (me) {
+      if (input.email !== undefined) {
+        const owner = await findAccountByEmail(input.email, me.role);
+        if (owner && owner.id !== userId) throw ApiError.conflict('That email is already in use');
+      }
+      if (input.phone && (await isPhoneTaken(input.phone, me.role, userId))) {
+        throw ApiError.conflict('That phone number is already in use');
+      }
+    }
+  }
   try {
     return await prisma.user.update({
       where: { id: userId },
       data: {
         fullName: input.fullName,
         phone: input.phone,
-        email: input.email,
+        email: input.email === undefined ? undefined : normalizeEmail(input.email),
         postalCode: input.postalCode,
         city: input.city,
         state: input.state,
@@ -196,7 +243,7 @@ const otpEmailHtml = (otp: string) => `
  * used to discover which emails are registered.
  */
 async function requestPasswordReset(email: string, role: Role): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { email_role: { email, role } } });
+  const user = await findAccountByEmail(email, role);
   if (!user || !user.isActive) return;
 
   const otp = String(Math.floor(100000 + Math.random() * 900000));
@@ -220,7 +267,7 @@ async function resetPassword(
   otp: string,
   newPassword: string,
 ): Promise<void> {
-  const user = await prisma.user.findUnique({ where: { email_role: { email, role } } });
+  const user = await findAccountByEmail(email, role);
   if (!user || !user.resetOtpHash || !user.resetOtpExpiresAt) {
     throw ApiError.badRequest('Invalid or expired code');
   }

@@ -1,11 +1,25 @@
 import { z } from 'zod';
 
+// A mobile number is exactly 10 digits (no country code, spaces or symbols).
+const phoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{10}$/, 'Enter a valid 10-digit mobile number');
+
+// Trimmed first, so a name made only of spaces counts as empty; and it needs at least one
+// letter, so a name of only digits or symbols (e.g. "1234567890") is rejected.
+const fullNameSchema = z
+  .string()
+  .trim()
+  .min(2, 'Enter your full name')
+  .refine((v) => /\p{L}/u.test(v), 'Enter a valid name — it must include letters');
+
 export const registerSchema = z.object({
   body: z.object({
     email: z.string().email(),
     password: z.string().min(8, 'Password must be at least 8 characters'),
-    fullName: z.string().min(2),
-    phone: z.string().min(8).optional(),
+    fullName: fullNameSchema,
+    phone: phoneSchema.optional(),
     // Captured once at signup (typed PIN or GPS) — a fallback location for
     // Home-screen content before the customer sets one explicitly.
     postalCode: z.string().min(1).optional(),
@@ -30,8 +44,8 @@ export const refreshSchema = z.object({
 
 export const updateMeSchema = z.object({
   body: z.object({
-    fullName: z.string().min(2).optional(),
-    phone: z.string().min(8).optional(),
+    fullName: fullNameSchema.optional(),
+    phone: phoneSchema.optional(),
     email: z.string().email().optional(),
     postalCode: z.string().min(1).optional(),
     city: z.string().min(1).optional(),

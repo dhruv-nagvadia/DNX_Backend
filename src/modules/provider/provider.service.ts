@@ -222,7 +222,23 @@ async function getById(id: string, viewerPostalCode?: string) {
   if (!provider || !visible) throw ApiError.notFound('Provider not found');
 
   const areaCount = viewerPostalCode ? await areaUsageCount(id, viewerPostalCode) : null;
-  return { ...provider, areaCount };
+
+  // Most-booked services first, so the app can lead with the popular ones. Ties
+  // (and never-booked services) keep their listing order — Array.sort is stable.
+  const counts = await prisma.bookingItem.groupBy({
+    by: ['serviceId'],
+    where: {
+      serviceId: { in: provider.services.map((s) => s.id) },
+      booking: { status: { not: 'CANCELLED' }, unpaidHold: false },
+    },
+    _count: { _all: true },
+  });
+  const bookedBy = new Map(counts.map((c) => [c.serviceId, c._count._all]));
+  const services = provider.services
+    .map((svc) => ({ ...svc, bookedCount: bookedBy.get(svc.id) ?? 0 }))
+    .sort((a, b) => b.bookedCount - a.bookedCount);
+
+  return { ...provider, services, areaCount };
 }
 
 /**

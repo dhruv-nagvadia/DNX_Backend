@@ -1,6 +1,8 @@
 export interface CreateBookingInput {
   providerId: string;
-  serviceId: string;
+  // One or several services — `serviceId` is the older single-service form.
+  serviceId?: string;
+  serviceIds?: string[];
   startTime: string; // ISO datetime
   notes?: string;
   paymentMethod?: 'ONLINE' | 'CASH' | 'PARTIAL';

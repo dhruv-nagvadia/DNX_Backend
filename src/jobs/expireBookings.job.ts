@@ -11,8 +11,12 @@ const BATCH = 50;
  * (see bookingService.expireUnconfirmed).
  */
 export async function runExpireUnconfirmedBookings(now = new Date()): Promise<number> {
+  // Unpaid online-payment holds that timed out give their slot back.
+  const released = await bookingService.releaseExpiredHolds();
+  if (released > 0) logger.info(`[scheduler] released ${released} unpaid booking hold(s)`);
+
   const due = await prisma.booking.findMany({
-    where: { status: 'PENDING', startTime: { lte: now } },
+    where: { status: 'PENDING', unpaidHold: false, startTime: { lte: now } },
     orderBy: { startTime: 'asc' },
     take: BATCH,
     select: { id: true },

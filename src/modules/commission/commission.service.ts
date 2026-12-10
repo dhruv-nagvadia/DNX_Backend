@@ -158,6 +158,7 @@ async function loadRows(filter: LedgerFilter): Promise<LedgerRow[]> {
   const placedWhere = filter.placed ? settledWhere(filter.placed) : undefined;
   const common = {
     provider: providerWhere,
+    unpaidHold: false,
     ...(filter.method ? { paymentMethod: filter.method } : {}),
     ...(placedWhere ? { createdAt: placedWhere } : {}),
   };

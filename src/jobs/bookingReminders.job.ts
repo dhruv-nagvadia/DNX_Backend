@@ -13,6 +13,7 @@ const reminderSelect = {
   status: true,
   startTime: true,
   createdAt: true,
+  serviceLabel: true,
   service: { select: { name: true } },
   provider: { select: { businessName: true } },
 } as const;
@@ -34,6 +35,7 @@ export async function runBookingReminders(now = new Date()): Promise<number> {
   const dayAhead = await prisma.booking.findMany({
     where: {
       status: { in: ACTIVE },
+      unpaidHold: false,
       reminder24hSentAt: null,
       startTime: {
         gt: new Date(now.getTime() + 23 * HOUR),
@@ -54,7 +56,7 @@ export async function runBookingReminders(now = new Date()): Promise<number> {
       type: 'BOOKING_REMINDER',
       title: 'Upcoming appointment',
       body:
-        `${b.service.name} at ${b.provider.businessName} on ${formatDateTimeIST(b.startTime)}` +
+        `${b.serviceLabel ?? b.service.name} at ${b.provider.businessName} on ${formatDateTimeIST(b.startTime)}` +
         (b.status === 'PENDING' ? ' — still waiting for the business to confirm' : ''),
       entityType: 'BOOKING',
       entityId: b.id,
@@ -65,6 +67,7 @@ export async function runBookingReminders(now = new Date()): Promise<number> {
   const hourAhead = await prisma.booking.findMany({
     where: {
       status: { in: ACTIVE },
+      unpaidHold: false,
       reminder1hSentAt: null,
       startTime: { gt: now, lte: new Date(now.getTime() + HOUR) },
     },
@@ -82,7 +85,7 @@ export async function runBookingReminders(now = new Date()): Promise<number> {
       type: 'BOOKING_REMINDER',
       title: 'Starting soon',
       body:
-        `${b.service.name} at ${b.provider.businessName} starts at ${formatTimeIST(b.startTime)} (in ${mins} min)` +
+        `${b.serviceLabel ?? b.service.name} at ${b.provider.businessName} starts at ${formatTimeIST(b.startTime)} (in ${mins} min)` +
         (b.status === 'PENDING' ? ' — still waiting for the business to confirm' : ''),
       entityType: 'BOOKING',
       entityId: b.id,

@@ -458,12 +458,29 @@ model Service {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  bookings Booking[]
+  bookings     Booking[]
+  bookingItems BookingItem[]
   // Coupons scoped to this specific service.
   coupons  Coupon[]
 
   @@index([providerId])
   @@index([categoryId])
+}
+
+/// One service inside a booking — name/price/duration are snapshotted so later
+/// edits to the service never change a placed booking.
+model BookingItem {
+  id         String  @id @default(cuid())
+  bookingId  String
+  booking    Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  serviceId  String
+  service    Service @relation(fields: [serviceId], references: [id])
+  name       String
+  priceMinor Int
+  durationMin Int
+
+  @@index([bookingId])
+  @@index([serviceId])
 }
 
 model Booking {
@@ -472,8 +489,14 @@ model Booking {
   user       User     @relation(fields: [userId], references: [id])
   providerId String
   provider   Provider @relation(fields: [providerId], references: [id])
+  // The first (primary) service picked. A booking can cover several services —
+  // the full list lives in `items`; serviceId stays so every place that only
+  // needs "the service" (reviews, reminders, earnings…) keeps working.
   serviceId  String
   service    Service  @relation(fields: [serviceId], references: [id])
+  // Display name for the whole booking, e.g. "Haircut + Beard" (null = single service).
+  serviceLabel String?
+  items        BookingItem[]
 
   startTime    DateTime
   endTime      DateTime
@@ -507,6 +530,15 @@ model Booking {
   paymentStatus   PaymentStatus @default(PENDING)
   razorpayOrderId String? // payment-link / order id
   paymentRef      String? // razorpay payment id once paid
+
+  // ONLINE / PARTIAL bookings are created as a short slot HOLD while the
+  // customer is paying: invisible to everyone (provider lists, customer
+  // lists, emails, notifications) until the payment is confirmed, when
+  // unpaidHold flips to false and the booking is announced. A hold that isn't
+  // paid by holdExpiresAt is released (status CANCELLED, still flagged, so it
+  // never shows up anywhere).
+  unpaidHold    Boolean   @default(false)
+  holdExpiresAt DateTime?
 
   // Platform commission rate in force when this booking was made (basis
   // points) — snapshotted so later rate changes never rewrite history.

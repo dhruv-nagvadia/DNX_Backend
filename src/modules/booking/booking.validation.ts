@@ -1,9 +1,13 @@
 import { z } from 'zod';
 
 export const createBookingSchema = z.object({
-  body: z.object({
+  body: z
+    .object({
     providerId: z.string().min(1),
-    serviceId: z.string().min(1),
+    // One or several services in a single booking. `serviceId` is the older
+    // single-service form — still accepted.
+    serviceId: z.string().min(1).optional(),
+    serviceIds: z.array(z.string().min(1)).min(1).max(10).optional(),
     startTime: z.string().datetime({ message: 'startTime must be an ISO datetime' }),
     notes: z.string().max(500).optional(),
     paymentMethod: z.enum(['ONLINE', 'CASH', 'PARTIAL']).default('ONLINE'),
@@ -20,7 +24,11 @@ export const createBookingSchema = z.object({
         longitude: z.coerce.number().min(-180).max(180).optional(),
       })
       .optional(),
-  }),
+    })
+    .refine((b) => !!b.serviceId || !!b.serviceIds?.length, {
+      message: 'Pick at least one service',
+      path: ['serviceIds'],
+    }),
 });
 
 export const rescheduleBookingSchema = z.object({

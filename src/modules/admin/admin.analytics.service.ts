@@ -63,7 +63,7 @@ async function overview() {
     prisma.user.count({ where: { role: Role.USER } }),
     prisma.user.count({ where: { role: Role.PROVIDER } }),
     prisma.provider.count(),
-    prisma.booking.count(),
+    prisma.booking.count({ where: { unpaidHold: false } }),
     prisma.order.count(),
     prisma.user.count({ where: { role: Role.USER, createdAt: { gte: since30 } } }),
     prisma.user.count({ where: { role: Role.PROVIDER, createdAt: { gte: since30 } } }),

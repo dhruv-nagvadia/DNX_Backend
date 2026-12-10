@@ -49,7 +49,7 @@ const remove = asyncHandler(async (req: Request, res: Response) => {
 // or order creation will later apply, instead of a confusing "not valid" error.
 const validateForCustomer = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw ApiError.unauthorized();
-  const { providerId, code, subtotalMinor, serviceId, items } = req.body;
+  const { providerId, code, subtotalMinor, serviceId, services, items } = req.body;
   const provider = await prisma.provider.findUnique({
     where: { id: providerId },
     select: { categoryId: true },
@@ -57,8 +57,8 @@ const validateForCustomer = asyncHandler(async (req: Request, res: Response) => 
   const resolved = await platformCouponService.resolveCheckoutCoupon(
     providerId,
     code,
-    { subtotalMinor, serviceId, items, categoryId: provider?.categoryId },
-    serviceId ? 'BOOKING' : 'ORDER',
+    { subtotalMinor, serviceId, services, items, categoryId: provider?.categoryId },
+    serviceId || services?.length ? 'BOOKING' : 'ORDER',
   );
   sendSuccess(
     res,

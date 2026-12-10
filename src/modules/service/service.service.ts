@@ -120,7 +120,7 @@ function buildBaseWhere(query: SearchServiceQuery): Prisma.ServiceWhereInput {
 
 // Bookings that count towards a service's popularity (cancelled ones don't).
 const popularityCount = {
-  _count: { select: { bookings: { where: { status: { not: 'CANCELLED' as const } } } } },
+  _count: { select: { bookings: { where: { status: { not: 'CANCELLED' as const }, unpaidHold: false } } } },
 } satisfies Prisma.ServiceInclude;
 
 /**
