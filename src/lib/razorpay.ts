@@ -1,10 +1,28 @@
 import Razorpay from 'razorpay';
 import { env } from '@/config';
 import { logger } from '@/utils/logger';
+import { ApiError } from '@/utils/ApiError';
 
 /** True when live Razorpay keys are set; otherwise the app runs in test mode. */
 export function isRazorpayConfigured(): boolean {
   return !!env.RAZORPAY_KEY_ID && !!env.RAZORPAY_KEY_SECRET;
+}
+
+/**
+ * Fake "paid" payments are for local development only. Staging and production
+ * without Razorpay keys must fail loudly — otherwise the app skips the checkout
+ * and shows "booking confirmed" for a payment that never happened.
+ */
+export function canSimulatePayments(): boolean {
+  return !isRazorpayConfigured() && env.NODE_ENV === 'development';
+}
+
+/** Call before creating a payment: throws if there is neither Razorpay nor dev simulation. */
+export function assertPaymentsAvailable(): void {
+  if (!isRazorpayConfigured() && !canSimulatePayments()) {
+    logger.error('Online payment attempted but RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are not set on this server');
+    throw new ApiError(503, 'Online payments are not set up on this server yet. Please pay with cash or try again later.');
+  }
 }
 
 let client: Razorpay | null = null;

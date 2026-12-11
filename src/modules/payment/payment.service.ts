@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
-import { isRazorpayConfigured, razorpay, refundPayment } from '@/lib/razorpay';
+import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, canSimulatePayments } from '@/lib/razorpay';
 import { orderService, OrderPlan } from '@/modules/order/order.service';
 import { bookingService, HOLD_MS } from '@/modules/booking/booking.service';
 import { CartCheckoutInput, CreateOrderInput } from '@/modules/order/order.types';
@@ -168,6 +168,7 @@ async function createOrderPaymentOrder(userId: string, orderId: string) {
   const amount = chargeForOrder(order);
   const currency = order.currency ?? 'INR';
 
+  assertPaymentsAvailable();
   if (!isRazorpayConfigured()) {
     return { simulated: true as const, amount, currency };
   }
@@ -201,6 +202,9 @@ async function createOrderPaymentOrder(userId: string, orderId: string) {
 async function simulateOrderPayment(userId: string, orderId: string) {
   if (isRazorpayConfigured()) {
     throw ApiError.badRequest('Live payments are enabled — complete the checkout instead.');
+  }
+  if (!canSimulatePayments()) {
+    throw ApiError.forbidden('Simulated payments are only available in local development.');
   }
   const order = await getPayableOrder(userId, orderId);
   const charge = chargeForOrder(order);
@@ -403,6 +407,7 @@ async function startOrderCheckout(userId: string, input: CartCheckoutInput | Cre
   const currency = 'INR';
   const names = plans.map((p) => p.businessName).join(', ');
 
+  assertPaymentsAvailable();
   if (!isRazorpayConfigured()) {
     const { orders } = await finalizeCartPlans(userId, plans, { paymentRef: `sim_${Date.now()}` });
     if (orders.length === 0) {
@@ -540,6 +545,7 @@ async function createPaymentOrder(userId: string, bookingId: string) {
   const amount = chargeFor(booking);
   const currency = booking.currency ?? 'INR';
 
+  assertPaymentsAvailable();
   if (!isRazorpayConfigured()) {
     if (booking.unpaidHold) {
       await prisma.booking.update({
@@ -583,6 +589,9 @@ async function createPaymentOrder(userId: string, bookingId: string) {
 async function simulatePayment(userId: string, bookingId: string) {
   if (isRazorpayConfigured()) {
     throw ApiError.badRequest('Live payments are enabled — complete the checkout instead.');
+  }
+  if (!canSimulatePayments()) {
+    throw ApiError.forbidden('Simulated payments are only available in local development.');
   }
   const booking = await getPayableBooking(userId, bookingId);
   const charge = chargeFor(booking);
