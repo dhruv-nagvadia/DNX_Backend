@@ -64,3 +64,45 @@ export async function refundPayment(paymentRef: string | null | undefined, amoun
     return false;
   }
 }
+
+/**
+ * A payment reference starting "sim_" is a fake one from local development. It must
+ * never be written to a real booking or order anywhere else.
+ */
+export function assertRealPaymentRef(paymentRef: string): void {
+  if (paymentRef.startsWith('sim_') && env.NODE_ENV !== 'development') {
+    logger.error(`Refusing to record simulated payment ${paymentRef} outside development`);
+    throw ApiError.internal('Payment could not be recorded.');
+  }
+}
+
+export type PaymentMode = 'razorpay-test' | 'razorpay-live' | 'simulated-dev' | 'NOT-CONFIGURED';
+
+export function paymentMode(): PaymentMode {
+  if (isRazorpayConfigured()) return env.RAZORPAY_KEY_ID?.startsWith('rzp_live_') ? 'razorpay-live' : 'razorpay-test';
+  return env.NODE_ENV === 'development' ? 'simulated-dev' : 'NOT-CONFIGURED';
+}
+
+/** Called once at boot: shouts about every payment misconfiguration instead of failing quietly later. */
+export function logPaymentConfig(): void {
+  const mode = paymentMode();
+  if (mode === 'NOT-CONFIGURED') {
+    logger.error(
+      `PAYMENTS NOT CONFIGURED on ${env.NODE_ENV}: set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET. Online bookings will be refused until then.`,
+    );
+    return;
+  }
+  if (mode === 'simulated-dev') {
+    logger.warn('Razorpay keys not set - online payments are SIMULATED (local development only).');
+    return;
+  }
+  if (env.NODE_ENV === 'production' && mode === 'razorpay-test') {
+    logger.error('PRODUCTION is using Razorpay TEST keys - no real money will be collected.');
+  }
+  if (env.NODE_ENV !== 'production' && mode === 'razorpay-live') {
+    logger.error(`${env.NODE_ENV} is using Razorpay LIVE keys - real money can be charged. Use rzp_test_ keys here.`);
+  }
+  if (!env.RAZORPAY_WEBHOOK_SECRET) {
+    logger.warn('RAZORPAY_WEBHOOK_SECRET not set - payments that finish after the app closes are confirmed by the app only.');
+  }
+}

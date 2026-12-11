@@ -5,6 +5,7 @@ import { env } from '@/config';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/utils/logger';
 import { initPush } from '@/lib/push';
+import { logPaymentConfig } from '@/lib/razorpay';
 import { startScheduler, stopScheduler } from '@/jobs/scheduler';
 
 async function bootstrap() {
@@ -14,6 +15,8 @@ async function bootstrap() {
 
   // Logs whether push (FCM) is enabled; a no-op without Firebase credentials.
   initPush();
+  // Loudly flags missing/mismatched Razorpay keys at boot.
+  logPaymentConfig();
 
   const app = createApp();
   const server = app.listen(env.PORT, () => {

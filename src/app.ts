@@ -10,6 +10,7 @@ import { notFound } from '@/middlewares/notFound';
 import { errorHandler } from '@/middlewares/errorHandler';
 import { UPLOAD_DIR } from '@/middlewares/upload';
 import { apiLimiter } from '@/middlewares/rateLimit';
+import { paymentMode } from '@/lib/razorpay';
 
 export function createApp(): Application {
   const app = express();
@@ -52,7 +53,7 @@ export function createApp(): Application {
   app.use('/assets', express.static(path.resolve(process.cwd(), 'public')));
 
   // Health check (used by load balancers / uptime monitors)
-  app.get('/health', (_req, res) => res.json({ success: true, message: 'ok' }));
+  app.get('/health', (_req, res) => res.json({ success: true, message: 'ok', payments: paymentMode() }));
 
   // All versioned API routes
   app.use('/api/v1', apiLimiter, apiRouter);

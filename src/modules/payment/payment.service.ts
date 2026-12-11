@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
-import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, canSimulatePayments } from '@/lib/razorpay';
+import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, assertRealPaymentRef, canSimulatePayments } from '@/lib/razorpay';
 import { orderService, OrderPlan } from '@/modules/order/order.service';
 import { bookingService, HOLD_MS } from '@/modules/booking/booking.service';
 import { CartCheckoutInput, CreateOrderInput } from '@/modules/order/order.types';
@@ -64,6 +64,7 @@ async function getPayableBooking(userId: string, bookingId: string) {
  * the platform, so it isn't recorded as an online payment (or charged a
  * gateway fee) — it only raises the amount paid. */
 async function markPaid(bookingId: string, paidMinor: number, paymentRef: string, online = true) {
+  assertRealPaymentRef(paymentRef);
   const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
   if (!booking) return;
   const total = booking.amountMinor ?? 0;
@@ -143,6 +144,7 @@ async function getPayableOrder(userId: string, orderId: string) {
  * Paying doesn't confirm the order — the provider still has to review and
  * confirm it themselves, same as a CASH order always required. */
 async function markOrderPaid(orderId: string, paidMinor: number, paymentRef: string) {
+  assertRealPaymentRef(paymentRef);
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (!order) return;
   const total = order.amountMinor ?? 0;
@@ -250,7 +252,7 @@ async function syncOrderPayment(userId: string, orderId: string) {
     items?: Array<{ id: string; status: string; amount: number }>;
   };
   const captured = payments.items?.find(
-    (p) => p.status === 'captured' || p.status === 'authorized',
+    (p) => p.status === 'captured',
   );
   if (captured) {
     await markOrderPaid(order.id, captured.amount, captured.id);
@@ -516,7 +518,7 @@ async function syncOrderCheckout(userId: string, razorpayOrderId: string) {
     items?: Array<{ id: string; status: string; amount: number }>;
   };
   const captured = payments.items?.find(
-    (p) => p.status === 'captured' || p.status === 'authorized',
+    (p) => p.status === 'captured',
   );
   if (!captured) return checkoutResult([]);
 
@@ -610,6 +612,7 @@ async function verifyPayment(
 ) {
   const booking = await getOwnedBooking(userId, bookingId);
   if (booking.paymentStatus === 'PAID') return { paymentStatus: booking.paymentStatus };
+  if (!isRazorpayConfigured()) throw ApiError.badRequest('Online payments are not set up on this server.');
   if (booking.razorpayOrderId !== razorpayOrderId) {
     throw ApiError.badRequest('Payment does not match this booking');
   }
@@ -636,9 +639,8 @@ async function syncPayment(userId: string, bookingId: string) {
   const payments = (await razorpay().orders.fetchPayments(booking.razorpayOrderId)) as unknown as {
     items?: Array<{ id: string; status: string; amount: number }>;
   };
-  const captured = payments.items?.find(
-    (p) => p.status === 'captured' || p.status === 'authorized',
-  );
+  const charge = chargeFor(booking);
+  const captured = payments.items?.find((p) => p.status === 'captured' && p.amount >= charge);
   if (captured) {
     await markPaid(booking.id, captured.amount, captured.id);
     return { paymentStatus: captured.amount >= (booking.amountMinor ?? 0) ? 'PAID' : 'PARTIAL' };
@@ -679,9 +681,12 @@ async function handleWebhook(rawBody: Buffer, signature?: string) {
       return { received: true };
     }
 
-    const booking = await prisma.booking.findFirst({ where: { razorpayOrderId } });
+    const booking = await prisma.booking.findFirst({
+      where: { razorpayOrderId },
+      include: { user: true, provider: { select: { businessName: true, depositPercent: true } } },
+    });
     const order = booking ? null : await prisma.order.findFirst({ where: { razorpayOrderId } });
-    if (booking && booking.paymentStatus === 'PENDING') {
+    if (booking && booking.paymentStatus === 'PENDING' && paid >= chargeFor(booking)) {
       await markPaid(booking.id, paid, paymentId);
     } else if (order && order.paymentStatus === 'PENDING') {
       await markOrderPaid(order.id, paid, paymentId);
