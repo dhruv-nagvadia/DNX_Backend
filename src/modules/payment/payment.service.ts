@@ -654,7 +654,10 @@ async function handleWebhook(rawBody: Buffer, signature?: string) {
   if (!secret || !signature) throw ApiError.badRequest('Webhook not configured');
 
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-  if (expected !== signature) throw ApiError.unauthorized('Invalid webhook signature');
+  if (expected !== signature) {
+    logger.warn('Razorpay webhook rejected: signature mismatch (check RAZORPAY_WEBHOOK_SECRET)');
+    throw ApiError.unauthorized('Invalid webhook signature');
+  }
 
   const event = JSON.parse(rawBody.toString());
   if (event.event === 'payment.captured') {
@@ -662,6 +665,7 @@ async function handleWebhook(rawBody: Buffer, signature?: string) {
     const paymentId: string = payment?.id ?? 'razorpay';
     const paid: number = payment?.amount ?? 0;
     const razorpayOrderId: string | undefined = payment?.order_id;
+    logger.info(`Razorpay webhook: payment.captured ${paymentId} for order ${razorpayOrderId ?? '-'}`);
     if (!razorpayOrderId) return { received: true };
 
     // A cart checkout not yet confirmed by the client — place the orders now
@@ -688,8 +692,12 @@ async function handleWebhook(rawBody: Buffer, signature?: string) {
     const order = booking ? null : await prisma.order.findFirst({ where: { razorpayOrderId } });
     if (booking && booking.paymentStatus === 'PENDING' && paid >= chargeFor(booking)) {
       await markPaid(booking.id, paid, paymentId);
+      logger.info(`Razorpay webhook: booking ${booking.id} marked paid`);
     } else if (order && order.paymentStatus === 'PENDING') {
       await markOrderPaid(order.id, paid, paymentId);
+      logger.info(`Razorpay webhook: order ${order.id} marked paid`);
+    } else {
+      logger.info('Razorpay webhook: nothing to update (already paid or not found)');
     }
   }
   return { received: true };
