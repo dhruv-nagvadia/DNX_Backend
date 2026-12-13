@@ -358,6 +358,19 @@ async function update(userId: string, id: string, input: UpdateProviderInput) {
   return provider;
 }
 
+/** After a rejection: the owner has fixed what was asked and sends the business back for review. */
+async function resubmit(userId: string, id: string) {
+  const existing = await getMineById(userId, id);
+  if (existing.approvalStatus !== 'REJECTED') {
+    throw ApiError.badRequest('Only a business that was sent back can be resubmitted');
+  }
+  return prisma.provider.update({
+    where: { id },
+    data: { approvalStatus: 'PENDING', rejectionReason: null },
+    include: ownerInclude,
+  });
+}
+
 /** Most photos a business can have — matches setImages' validation (max 12). */
 const MAX_BUSINESS_IMAGES = 12;
 
@@ -463,6 +476,7 @@ export const providerService = {
   listMine,
   getMineById,
   update,
+  resubmit,
   remove,
   addImages,
   setImages,

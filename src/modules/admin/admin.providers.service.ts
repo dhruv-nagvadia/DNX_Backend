@@ -1,7 +1,8 @@
-import { Prisma, Role } from '@prisma/client';
+import { ApprovalStatus, Prisma, Role } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
 import { commissionService } from '@/modules/commission/commission.service';
+import { notificationService } from '@/modules/notification/notification.service';
 
 const OPEN_BOOKING = ['PENDING', 'CONFIRMED', 'IN_PROGRESS'] as const;
 const OPEN_ORDER = ['PENDING', 'CONFIRMED', 'READY'] as const;
@@ -55,7 +56,7 @@ async function list(search?: string) {
       isBlocked: true,
       blockedReason: true,
       createdAt: true,
-      providers: { select: { id: true, isBlocked: true, codDisabledByAdmin: true } },
+      providers: { select: { id: true, isBlocked: true, codDisabledByAdmin: true, approvalStatus: true } },
     },
     orderBy: [{ isBlocked: 'desc' }, { fullName: 'asc' }],
     take: 200,
@@ -72,6 +73,7 @@ async function list(search?: string) {
     businessCount: u.providers.length,
     blockedBusinessCount: u.providers.filter((b) => b.isBlocked).length,
     codDisabledCount: u.providers.filter((b) => b.codDisabledByAdmin).length,
+    pendingBusinessCount: u.providers.filter((b) => b.approvalStatus === ApprovalStatus.PENDING).length,
   }));
 }
 
@@ -99,6 +101,8 @@ async function detail(userId: string) {
       type: true,
       city: true,
       isActive: true,
+      approvalStatus: true,
+      rejectionReason: true,
       isBlocked: true,
       blockedReason: true,
       blockedAt: true,
@@ -191,7 +195,89 @@ async function setBusinessCod(businessId: string, disabled: boolean, reason?: st
   return business;
 }
 
+/** Businesses waiting for a decision, oldest first, with what an admin needs to judge them. */
+async function listPendingBusinesses() {
+  const businesses = await prisma.provider.findMany({
+    where: { approvalStatus: ApprovalStatus.PENDING },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      businessName: true,
+      type: true,
+      description: true,
+      phone: true,
+      addressLine: true,
+      city: true,
+      state: true,
+      postalCode: true,
+      images: true,
+      createdAt: true,
+      category: { select: { name: true } },
+      subcategory: { select: { name: true } },
+      user: { select: { id: true, fullName: true, email: true, phone: true } },
+      _count: { select: { services: true } },
+      businessHours: { where: { isOpen: true }, select: { id: true }, take: 1 },
+    },
+  });
+  return businesses.map(({ businessHours, _count, ...b }) => ({
+    ...b,
+    serviceCount: _count.services,
+    hoursSet: businessHours.length > 0,
+  }));
+}
+
+async function getReviewable(businessId: string) {
+  const business = await prisma.provider.findUnique({
+    where: { id: businessId },
+    select: { id: true, userId: true, businessName: true, approvalStatus: true },
+  });
+  if (!business) throw ApiError.notFound('Business not found');
+  return business;
+}
+
+/** Approves a business: from now on customers can find and book it (once its hours are set). */
+async function approveBusiness(businessId: string) {
+  const business = await getReviewable(businessId);
+  if (business.approvalStatus === ApprovalStatus.APPROVED) throw ApiError.conflict('This business is already approved');
+  const updated = await prisma.provider.update({
+    where: { id: businessId },
+    data: { approvalStatus: ApprovalStatus.APPROVED, isVerified: true, rejectionReason: null, reviewedAt: new Date() },
+    select: { id: true, approvalStatus: true, reviewedAt: true },
+  });
+  await notificationService.notify({
+    userId: business.userId,
+    type: 'BUSINESS_REVIEWED',
+    title: 'Your business is approved',
+    body: `${business.businessName} is now visible to customers.`,
+  });
+  return updated;
+}
+
+/** Sends a business back to its owner with a reason they can act on. */
+async function rejectBusiness(businessId: string, reason: string) {
+  const business = await getReviewable(businessId);
+  // Taking an approved business off the platform is what "block" is for.
+  if (business.approvalStatus !== ApprovalStatus.PENDING) {
+    throw ApiError.conflict('Only a business waiting for review can be rejected. Use block for a live one.');
+  }
+  const updated = await prisma.provider.update({
+    where: { id: businessId },
+    data: { approvalStatus: ApprovalStatus.REJECTED, isVerified: false, rejectionReason: reason, reviewedAt: new Date() },
+    select: { id: true, approvalStatus: true, rejectionReason: true, reviewedAt: true },
+  });
+  await notificationService.notify({
+    userId: business.userId,
+    type: 'BUSINESS_REVIEWED',
+    title: 'Your business needs changes',
+    body: `${business.businessName} wasn't approved: ${reason}`,
+  });
+  return updated;
+}
+
 export const adminProvidersService = {
+  listPendingBusinesses,
+  approveBusiness,
+  rejectBusiness,
   list,
   detail,
   setAccountBlocked,

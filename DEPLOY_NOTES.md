@@ -51,12 +51,90 @@ Fully close and reopen the app to clear its saved category list.
 - If the address was ever shared, reset the password in Neon and update `DATABASE_URL` in Render.
 - Never run `prisma db seed` on hosted or live data. It wipes bookings, providers and categories.
 
-## 7. Production (when it exists)
-Repeat sections 1 to 3 with the production database and `NODE_ENV=production`. It must use `rzp_live_` keys.
-The server logs a warning at boot if production uses test keys.
+## 7. Production checklist (mirror of what we did on staging)
+Do these in order when the paid server and domain exist. Use the production database, `NODE_ENV=production`,
+and the production values below. Never reuse staging secrets or the test Razorpay keys.
+
+**A. Server and database**
+1. Create the production Postgres database. Copy its address as `DATABASE_URL` (keep it out of git and chat).
+2. Run the migrations: `DATABASE_URL='<prod address>' NODE_ENV=production npx prisma migrate deploy`.
+   Expect all migrations to apply, including the two booking ones (`booking_items`, `booking_payment_hold`) and
+   `business_approval` (every business that exists at that moment is marked approved, so nothing goes dark) and
+   `uploaded_images` (the table that now holds uploaded photos).
+3. Load the categories: `DATABASE_URL='<prod address>' NODE_ENV=production npm run sync-taxonomy:production`.
+   Expect "Database now has 40 categories and 522 business types". Do NOT run `prisma db seed`.
+4. Create the admin user: `npm run create-admin:production`.
+5. Start with `npm run start:production` (`NODE_ENV=production`). Check that the server's `public/` folder has the
+   photos (categories, subcategories); open one image URL from `/api/v1/categories` to confirm it loads.
+
+**B. Environment variables on the production server** (the `.env.production` file is not in git)
+- `NODE_ENV=production`, `PORT`, `DATABASE_URL`.
+- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`: new long random values, different from staging.
+- `CORS_ORIGINS`: the real website address(es), comma separated.
+- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`: the **live** keys (`rzp_live_...`), after Razorpay KYC is done.
+- `RAZORPAY_WEBHOOK_SECRET`: a new secret made up for the live webhook (see D).
+- `RESEND_API_KEY` and `EMAIL_FROM`: real sender on your own domain, so booking emails and password-reset codes work.
+- `FIREBASE_SERVICE_ACCOUNT_BASE64`: for push notifications (without it push is silently off).
+- `SCHEDULER_ENABLED=true` on exactly one server instance.
+
+**C. Check it is configured properly**
+- Open `https://<api domain>/health`. It must say `"payments":"razorpay-live"`.
+  `NOT-CONFIGURED` or `razorpay-test` means the keys are wrong. The server also logs a warning at boot if
+  production uses test keys, so read the first lines of the log after every deploy.
+- Open `/api/v1/categories`: 20 service categories, "Other Services" last, every one with an image.
+
+**D. Razorpay (Live mode, not Test mode)**
+1. Switch the dashboard to **Live mode** and generate live API keys.
+2. Settings, then Webhooks, then add a webhook: URL `https://<api domain>/api/v1/payments/webhook`,
+   event `payment.captured`, and a new secret. Put the same secret in `RAZORPAY_WEBHOOK_SECRET`.
+3. Test with a small real payment and refund it. Then search the server log for `Razorpay webhook`. Expect
+   `payment.captured ...` followed by `booking ... marked paid` (or `nothing to update` if the app confirmed first).
+   `signature mismatch` means the two secrets differ.
+
+**E. Website (Vercel or the server)**
+- Set `VITE_API_BASE_URL` to the production API address, then redeploy and hard-refresh.
+- Add the website address to `CORS_ORIGINS` on the server.
+
+**F. Mobile apps** (both: customer and provider)
+- Set `API_BASE_URL` in each app's `.env.production` to the production API address (https). The address is baked into
+  the build, so a wrong one needs a rebuild.
+- Build with `npm run build:production` (APK) or `npm run bundle:production` (AAB for Google Play).
+- Sign with the upload keystore (`DNX_UPLOAD_*` gradle properties). Keep the keystore safe; losing it blocks updates.
+- Add Firebase config files for push (Android `google-services.json`, iOS plist plus the APNs key).
+
+**G. Behaviour we added on staging that production relies on (already in the code, just verify)**
+- Online and partial payments hold the slot invisibly until the payment is confirmed. The app and the server both
+  refuse a "simulated" payment on a hosted server. So a missing or wrong key shows an error and never confirms a booking.
+- A business with no opening days is hidden from customers until the provider saves hours.
+- **New businesses need admin approval.** A business added after the `business_approval` migration starts as
+  "waiting for review" and stays hidden from customers until an admin approves it (Admin → Providers → "Waiting for
+  approval", with a badge on the menu). Rejecting sends it back with a reason; the owner fixes it and resubmits. Make
+  sure someone checks that queue, or new businesses will never go live. Editing an already-approved business does not
+  need a new review.
+- A service needs a price above 0 and a duration before it can be saved.
+- Multi-service bookings, the new-booking badge, and the "Other" category sorted last.
+
+**Photos (important when you move to a paid server and your own domain)**
+- Uploaded photos (business gallery, product photos, profile pictures) are stored in the database table `UploadedImage`,
+  not on the server's disk. A server's disk is wiped on every deploy, which used to break every uploaded photo.
+- The database is fine for a launch, but it grows with every photo. When you have many businesses, move photos to
+  object storage (Cloudflare R2, S3 or Cloudinary): only `src/lib/imageStore.ts` needs to change.
+- A photo's saved link contains the server's address (`https://<api domain>/uploads/<id>`). If the API domain ever
+  changes, run this once so old links keep working (replace both addresses):
+  `UPDATE "Provider" SET images = ARRAY(SELECT replace(i, 'https://OLD-DOMAIN', 'https://NEW-DOMAIN') FROM unnest(images) i);`
+  Do the same for `Product.images` / `Product.imageUrl` and `User.avatarUrl`.
+- Photos uploaded before this change (on the Render test server) are gone for good: their links return 404. Those
+  owners need to upload them again.
+
+**H. After go-live**
+- Reset any password or key that was ever pasted into chat (database, Razorpay, Unsplash, Pixabay).
+- Keep a backup of the database before every migration.
 
 ## Current state (2026-12-12)
 - Staging (Neon): 61 migrations applied. Categories synced: 40 categories, 522 business types.
   Hosted data matches local.
-- Razorpay test keys are set on Render, and checkout opens.
-- Not done yet: Firebase push (no credentials), Razorpay webhook secret, production database.
+- **Not yet on Render/Neon:** the `business_approval` and `uploaded_images` migrations. Run `prisma migrate deploy`
+  against Neon when this is pushed. The backend deploy alone fails without them (new columns, new table).
+- Razorpay test keys and the test webhook are set on Render. Checkout opens, and the webhook was seen
+  confirming a booking (`marked paid` in the log).
+- Not done yet: Firebase push (no credentials), production server, domain and database.

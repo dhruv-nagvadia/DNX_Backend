@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
-import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, assertRealPaymentRef, canSimulatePayments } from '@/lib/razorpay';
+import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, assertRealPaymentRef, canSimulatePayments, gatewayCall } from '@/lib/razorpay';
 import { orderService, OrderPlan } from '@/modules/order/order.service';
 import { bookingService, HOLD_MS } from '@/modules/booking/booking.service';
 import { CartCheckoutInput, CreateOrderInput } from '@/modules/order/order.types';
@@ -175,12 +175,12 @@ async function createOrderPaymentOrder(userId: string, orderId: string) {
     return { simulated: true as const, amount, currency };
   }
 
-  const rzpOrder = await razorpay().orders.create({
+  const rzpOrder = await gatewayCall('create a payment order', () => razorpay().orders.create({
     amount,
     currency,
     receipt: order.id,
     notes: { orderId: order.id },
-  });
+  }));
 
   await prisma.order.update({
     where: { id: order.id },
@@ -428,7 +428,7 @@ async function startOrderCheckout(userId: string, input: CartCheckoutInput | Cre
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user) throw ApiError.unauthorized();
 
-  const rzpOrder = await razorpay().orders.create({ amount: total, currency });
+  const rzpOrder = await gatewayCall('create a payment order', () => razorpay().orders.create({ amount: total, currency }));
 
   await prisma.pendingOrder.create({
     data: {
@@ -558,12 +558,12 @@ async function createPaymentOrder(userId: string, bookingId: string) {
     return { simulated: true as const, amount, currency };
   }
 
-  const rzpOrder = await razorpay().orders.create({
+  const rzpOrder = await gatewayCall('create a payment order', () => razorpay().orders.create({
     amount,
     currency,
     receipt: booking.id,
     notes: { bookingId: booking.id },
-  });
+  }));
 
   await prisma.booking.update({
     where: { id: booking.id },

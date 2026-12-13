@@ -127,6 +127,7 @@ providerRoutes.patch(
   reviewController.replyToProduct,
 );
 providerRoutes.patch('/businesses/:id', validate(updateProviderSchema), providerController.update);
+providerRoutes.post('/businesses/:id/resubmit', providerController.resubmit);
 providerRoutes.delete('/businesses/:id', providerController.remove);
 providerRoutes.put('/businesses/:id/hours', validate(setHoursSchema), providerController.setHours);
 

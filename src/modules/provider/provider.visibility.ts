@@ -1,15 +1,17 @@
-import { Prisma } from '@prisma/client';
+import { ApprovalStatus, Prisma } from '@prisma/client';
 
 /**
  * A business customers can see and book: it's active, hasn't been blocked by
  * an admin, and its owner's account hasn't been blocked or deleted either
- * (blocking or deleting the owner hides every business they run), and it has
- * opening hours set (at least one open day). One
+ * (blocking or deleting the owner hides every business they run), it has been approved
+ * by a DNX admin, and it has opening hours set (at least one open day). One
  * definition so listings, search, detail pages, bookings and orders can't
  * drift apart on this rule.
  */
 export const visibleToCustomers = {
   isActive: true,
+  // A new business waits for a DNX admin's approval; pending and rejected ones stay hidden.
+  approvalStatus: ApprovalStatus.APPROVED,
   isBlocked: false,
   // A deleted account is deactivated (isActive: false), not removed.
   user: { isBlocked: false, isActive: true },

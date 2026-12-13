@@ -54,7 +54,23 @@ const enableCod = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, data, 'Cash on Delivery turned back on');
 });
 
+const pendingBusinesses = asyncHandler(async (_req: Request, res: Response) => {
+  sendSuccess(res, await adminProvidersService.listPendingBusinesses());
+});
+
+const approveBusiness = asyncHandler(async (req: Request, res: Response) => {
+  sendSuccess(res, await adminProvidersService.approveBusiness(req.params.businessId), 'Business approved');
+});
+
+const rejectBusiness = asyncHandler(async (req: Request, res: Response) => {
+  const data = await adminProvidersService.rejectBusiness(req.params.businessId, req.body.reason);
+  sendSuccess(res, data, 'Business sent back to the owner');
+});
+
 export const adminProvidersController = {
+  pendingBusinesses,
+  approveBusiness,
+  rejectBusiness,
   list,
   detail,
   blockAccount,

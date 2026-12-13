@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt, { SignOptions } from 'jsonwebtoken';
-import { Prisma, Role } from '@prisma/client';
+import { Prisma, Role, User } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/config';
 import { sendEmail } from '@/lib/email';
@@ -56,31 +56,10 @@ const EMAIL_TAKEN = 'An account with this email already exists';
 const BUSINESS_EMAIL_TAKEN = 'A business account with this email already exists';
 const PHONE_TAKEN = 'An account with this phone number already exists';
 
-async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
-  // Uniqueness is per (email, role): the same email can be a customer AND a
-  // provider as two independent accounts. The phone number is held to the same rule.
-  const email = normalizeEmail(input.email);
-  if (await findAccountByEmail(email, role)) {
-    throw ApiError.conflict(role === Role.PROVIDER ? BUSINESS_EMAIL_TAKEN : EMAIL_TAKEN);
-  }
-  if (input.phone && (await isPhoneTaken(input.phone, role))) {
-    throw ApiError.conflict(PHONE_TAKEN);
-  }
+/** Same account, same password, created this recently → the person is retrying an interrupted sign-up. */
+const SIGNUP_RETRY_WINDOW_MS = 30 * 60 * 1000;
 
-  const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
-  const user = await prisma.user.create({
-    data: {
-      email,
-      passwordHash,
-      fullName: input.fullName,
-      phone: input.phone,
-      postalCode: input.postalCode,
-      city: input.city,
-      state: input.state,
-      role,
-    },
-  });
-
+function toAuthResult(user: User): AuthResult {
   const tokens = signTokens({ sub: user.id, role: user.role });
   return {
     ...tokens,
@@ -97,6 +76,62 @@ async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
   };
 }
 
+/**
+ * A sign-up can reach the server and create the account, yet the response never reaches the app
+ * (slow cold start, dropped connection). The person then retries and would hit "already exists" for
+ * an account they just made. If the retry carries the password the account was created with, and
+ * the account is brand new, sign them in instead of failing. The password proves it's theirs.
+ */
+async function resumeInterruptedSignup(existing: User, password: string): Promise<AuthResult | null> {
+  if (!existing.isActive || existing.isBlocked) return null;
+  if (Date.now() - existing.createdAt.getTime() > SIGNUP_RETRY_WINDOW_MS) return null;
+  if (!(await bcrypt.compare(password, existing.passwordHash))) return null;
+  return toAuthResult(existing);
+}
+
+async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
+  // Uniqueness is per (email, role): the same email can be a customer AND a
+  // provider as two independent accounts. The phone number is held to the same rule.
+  const email = normalizeEmail(input.email);
+  const emailTaken = role === Role.PROVIDER ? BUSINESS_EMAIL_TAKEN : EMAIL_TAKEN;
+
+  const existing = await findAccountByEmail(email, role);
+  if (existing) {
+    const resumed = await resumeInterruptedSignup(existing, input.password);
+    if (resumed) return resumed;
+    throw ApiError.conflict(emailTaken);
+  }
+  if (input.phone && (await isPhoneTaken(input.phone, role))) {
+    throw ApiError.conflict(PHONE_TAKEN);
+  }
+
+  const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
+  try {
+    const user = await prisma.user.create({
+      data: {
+        email,
+        passwordHash,
+        fullName: input.fullName,
+        phone: input.phone,
+        postalCode: input.postalCode,
+        city: input.city,
+        state: input.state,
+        role,
+      },
+    });
+    return toAuthResult(user);
+  } catch (err) {
+    // Two taps / two requests at once: the other one won the race. Treat this one as its retry.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      const winner = await findAccountByEmail(email, role);
+      const resumed = winner ? await resumeInterruptedSignup(winner, input.password) : null;
+      if (resumed) return resumed;
+      throw ApiError.conflict(emailTaken);
+    }
+    throw err;
+  }
+}
+
 async function login(input: LoginInput, role: Role): Promise<AuthResult> {
   // Scoped to the audience: a customer login only matches USER accounts, a
   // provider login only matches PROVIDER accounts.
@@ -107,20 +142,7 @@ async function login(input: LoginInput, role: Role): Promise<AuthResult> {
   const ok = await bcrypt.compare(input.password, user.passwordHash);
   if (!ok) throw ApiError.unauthorized('Invalid credentials');
 
-  const tokens = signTokens({ sub: user.id, role: user.role });
-  return {
-    ...tokens,
-    id: user.id,
-    email: user.email,
-    fullName: user.fullName,
-    role: user.role,
-    phone: user.phone,
-    avatarUrl: user.avatarUrl,
-    createdAt: user.createdAt,
-    postalCode: user.postalCode,
-    city: user.city,
-    state: user.state,
-  };
+  return toAuthResult(user);
 }
 
 async function refresh(refreshToken: string): Promise<AuthTokens> {

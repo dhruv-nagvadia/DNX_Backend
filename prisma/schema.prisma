@@ -44,6 +44,13 @@ enum ReminderStatus {
   MISSED
 }
 
+// Where a business is in DNX's review. Only APPROVED businesses are visible to customers.
+enum ApprovalStatus {
+  PENDING // submitted, waiting for a DNX admin
+  APPROVED // live: customers can find and book it
+  REJECTED // sent back to the owner with a reason; they can fix it and resubmit
+}
+
 enum NotificationType {
   ORDER_PLACED // provider: a customer placed an order
   ORDER_STATUS // customer: their order's status changed
@@ -53,6 +60,7 @@ enum NotificationType {
   BOOKING_CANCELLED // provider: a customer cancelled their booking (or it expired unconfirmed)
   BOOKING_REMINDER // customer: their appointment is coming up (~24 h / ~1 h before)
   REMINDER_DUE // customer: one of their personal reminders is due
+  BUSINESS_REVIEWED // provider: DNX approved or rejected their business
 }
 
 enum DiscountType {
@@ -363,6 +371,11 @@ model Provider {
   codDisabledByAdmin Boolean @default(false)
   codDisabledReason  String?
   isVerified        Boolean  @default(false)
+  // DNX's review of a new business. New ones start PENDING and stay hidden from customers until an
+  // admin approves them (isVerified is kept in step: true only while APPROVED).
+  approvalStatus    ApprovalStatus @default(PENDING)
+  rejectionReason   String?
+  reviewedAt        DateTime?
   isActive          Boolean  @default(true)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -386,6 +399,18 @@ model Provider {
   // fetching every provider and computing distance for all of them in-app.
   @@index([latitude, longitude])
   @@index([isActive])
+  @@index([approvalStatus])
+}
+
+// Photos owners upload (business gallery, product photos). They live in the database because the
+// server's own disk is wiped on every deploy and restart on hosted platforms, which left businesses
+// with image links that no longer loaded. Served from GET /uploads/:id with a long cache.
+model UploadedImage {
+  id        String   @id @default(cuid())
+  mimeType  String
+  sizeBytes Int
+  data      Bytes
+  createdAt DateTime @default(now())
 }
 
 model BusinessHour {

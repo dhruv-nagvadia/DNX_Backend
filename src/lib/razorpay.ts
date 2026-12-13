@@ -37,6 +37,57 @@ export function razorpay(): Razorpay {
   return client;
 }
 
+/**
+ * Runs a call that starts a payment with Razorpay. The Razorpay SDK rejects with a plain object, not an Error,
+ * so an unhandled failure surfaced as a bare "Internal server error" and nobody could tell the keys were wrong.
+ * This turns it into a clear ApiError plus a log line that names the cause. In local development the message
+ * also says what Razorpay answered; on a hosted server that detail stays in the log, not in the app.
+ */
+export async function gatewayCall<T>(what: string, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    const e = err as { statusCode?: number; error?: { description?: string } } | undefined;
+    const description = e?.error?.description ?? (err instanceof Error ? err.message : 'unknown error');
+    const keysRejected = e?.statusCode === 401;
+    logger.error(
+      keysRejected
+        ? `Razorpay rejected the API keys while trying to ${what}: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET on this server are wrong or out of date (for example after rotating the secret in the Razorpay dashboard).`
+        : `Razorpay failed to ${what}: ${description}`,
+      { statusCode: e?.statusCode, description },
+    );
+    const hint =
+      env.NODE_ENV !== 'development'
+        ? ''
+        : keysRejected
+          ? ' Razorpay rejected the API keys: update RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET in this server\'s settings.'
+          : ` Razorpay said: ${description}`;
+    throw new ApiError(503, `The payment gateway could not start your payment. Please try again in a moment.${hint}`);
+  }
+}
+
+/**
+ * Asks Razorpay once, at startup, whether the configured keys are accepted, and logs loudly if not. A secret that
+ * was rotated, or pasted wrongly, otherwise only shows up when the first customer tries to pay.
+ */
+export async function checkRazorpayKeys(): Promise<void> {
+  if (!isRazorpayConfigured()) return;
+  try {
+    await razorpay().orders.all({ count: 1 });
+    logger.info('Razorpay keys accepted.');
+  } catch (err) {
+    const e = err as { statusCode?: number; error?: { description?: string } } | undefined;
+    if (e?.statusCode === 401) {
+      logger.error(
+        'RAZORPAY KEYS REJECTED (401 Authentication failed): every online payment will fail until RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are corrected on this server.',
+      );
+    } else {
+      logger.warn(`Could not verify the Razorpay keys at startup (${e?.error?.description ?? (err instanceof Error ? err.message : 'network error')}).`);
+    }
+  }
+}
+
 /** A payment ref that isn't a real Razorpay payment id (test-mode/cash markers). */
 function isRealPaymentRef(paymentRef: string | null | undefined): paymentRef is string {
   return !!paymentRef && !paymentRef.startsWith('sim_') && !paymentRef.startsWith('cash_');

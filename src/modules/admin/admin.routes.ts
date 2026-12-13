@@ -14,7 +14,7 @@ import {
   updatePenaltyStatusSchema,
 } from './admin.users.validation';
 import { adminProvidersController } from './admin.providers.controller';
-import { blockReasonSchema, disableCodSchema } from './admin.providers.validation';
+import { blockReasonSchema, disableCodSchema, rejectBusinessSchema } from './admin.providers.validation';
 import { adminConfigController } from './admin.config.controller';
 import { updatePlatformConfigSchema } from './admin.config.validation';
 import { adminFinanceController } from './admin.finance.controller';
@@ -67,6 +67,14 @@ adminRoutes.post('/users/:userId/enable-cod', adminUsersController.enableCod);
 
 // Providers — block an account or a single business (e.g. late payments,
 // complaints), or turn Cash on Delivery off for one business.
+// New businesses wait here for an admin's decision before customers can see them.
+adminRoutes.get('/businesses/pending', adminProvidersController.pendingBusinesses);
+adminRoutes.post('/businesses/:businessId/approve', adminProvidersController.approveBusiness);
+adminRoutes.post(
+  '/businesses/:businessId/reject',
+  validate(rejectBusinessSchema),
+  adminProvidersController.rejectBusiness,
+);
 adminRoutes.get('/providers', adminProvidersController.list);
 adminRoutes.get('/providers/:userId', adminProvidersController.detail);
 adminRoutes.post(

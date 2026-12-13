@@ -596,6 +596,7 @@ async function main() {
           latitude: b.lat,
           longitude: b.lng,
           isVerified: !!b.verified,
+          approvalStatus: 'APPROVED', // demo data goes straight to live
           ratingAvg,
           ratingCount,
           businessHours: { create: hoursFor(b.hours) },

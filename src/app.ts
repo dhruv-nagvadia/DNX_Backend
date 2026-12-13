@@ -11,6 +11,8 @@ import { errorHandler } from '@/middlewares/errorHandler';
 import { UPLOAD_DIR } from '@/middlewares/upload';
 import { apiLimiter } from '@/middlewares/rateLimit';
 import { paymentMode } from '@/lib/razorpay';
+import { serveUploadedImage } from '@/lib/imageStore';
+import { asyncHandler } from '@/utils/asyncHandler';
 
 export function createApp(): Application {
   const app = express();
@@ -48,6 +50,8 @@ export function createApp(): Application {
 
   // Serve uploaded business images.
   app.use('/uploads', express.static(UPLOAD_DIR));
+  // …and the ones stored in the database (everything uploaded from now on).
+  app.get('/uploads/:id', asyncHandler(async (req, res) => serveUploadedImage(req, res)));
   // Serve curated static assets (e.g. category/product-type browse images) —
   // distinct from /uploads, which is for user-submitted provider/product photos.
   app.use('/assets', express.static(path.resolve(process.cwd(), 'public')));

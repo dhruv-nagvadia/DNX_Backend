@@ -158,7 +158,6 @@ async function loadRows(filter: LedgerFilter): Promise<LedgerRow[]> {
   const placedWhere = filter.placed ? settledWhere(filter.placed) : undefined;
   const common = {
     provider: providerWhere,
-    unpaidHold: false,
     ...(filter.method ? { paymentMethod: filter.method } : {}),
     ...(placedWhere ? { createdAt: placedWhere } : {}),
   };
@@ -172,6 +171,8 @@ async function loadRows(filter: LedgerFilter): Promise<LedgerRow[]> {
       : prisma.booking.findMany({
           where: {
             ...common,
+            // A booking waiting on its online payment isn't real yet. (Store orders have no such state.)
+            unpaidHold: false,
             ...(filter.serviceId ? { serviceId: filter.serviceId } : {}),
             ...statusFilter<BookingStatus>(filter.status, Object.values(BookingStatus)),
           },

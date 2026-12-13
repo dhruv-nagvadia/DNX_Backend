@@ -1,22 +1,14 @@
 import path from 'node:path';
-import fs from 'node:fs';
 import multer from 'multer';
 import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
 
-// One subfolder per environment — a file a staging tester uploads must never
-// show up (or get served) on dev/production, same as the separate databases.
+// Photos used to be written to this folder. They now go to the database (see lib/imageStore), but files
+// already here keep being served so older links still load where the disk survived (e.g. local dev).
 export const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', env.NODE_ENV);
-if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    cb(null, `${unique}${ext}`);
-  },
-});
+// Held in memory just long enough to be saved: no disk involved.
+const storage = multer.memoryStorage();
 
 /** Multer instance for business image uploads (max 10MB each, any image type). */
 export const imageUpload = multer({

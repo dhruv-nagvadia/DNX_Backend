@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { asyncHandler } from '@/utils/asyncHandler';
 import { sendSuccess } from '@/utils/ApiResponse';
 import { ApiError } from '@/utils/ApiError';
+import { saveUploadedImage } from '@/lib/imageStore';
 import { providerService } from './provider.service';
 import { bookingService } from '@/modules/booking/booking.service';
 import { paymentService } from '@/modules/payment/payment.service';
@@ -30,6 +31,12 @@ const update = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw ApiError.unauthorized();
   const provider = await providerService.update(req.user.sub, req.params.id, req.body);
   sendSuccess(res, provider, 'Business updated');
+});
+
+const resubmit = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user) throw ApiError.unauthorized();
+  const provider = await providerService.resubmit(req.user.sub, req.params.id);
+  sendSuccess(res, provider, 'Sent back for review');
 });
 
 const remove = asyncHandler(async (req: Request, res: Response) => {
@@ -108,8 +115,7 @@ const uploadImages = asyncHandler(async (req: Request, res: Response) => {
   const files = (req.files as Express.Multer.File[]) ?? [];
   if (files.length === 0) throw ApiError.badRequest('No images uploaded');
 
-  const origin = `${req.protocol}://${req.get('host')}`;
-  const urls = files.map((f) => `${origin}/uploads/${f.filename}`);
+  const urls = await Promise.all(files.map((f) => saveUploadedImage(req, f)));
 
   const provider = await providerService.addImages(req.user.sub, req.params.id, urls);
   sendSuccess(res, provider, 'Images uploaded');
@@ -120,7 +126,7 @@ const uploadImage = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw ApiError.unauthorized();
   const file = req.file as Express.Multer.File | undefined;
   if (!file) throw ApiError.badRequest('No image uploaded');
-  const url = `${req.protocol}://${req.get('host')}/uploads/${file.filename}`;
+  const url = await saveUploadedImage(req, file);
   sendSuccess(res, { url }, 'Image uploaded');
 });
 
@@ -129,6 +135,7 @@ export const providerController = {
   listMine,
   getMineOne,
   update,
+  resubmit,
   remove,
   setImages,
   setHours,
