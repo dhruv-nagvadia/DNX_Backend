@@ -310,14 +310,23 @@ async function update(userId: string, id: string, input: UpdateProviderInput) {
   const partialPayChanged =
     input.partialPayEnabled !== undefined && input.partialPayEnabled !== existing.partialPayEnabled;
 
-  // Address changed without a map pin (or the business never had one) —
-  // re-place it at its PIN-code centre so distance search still finds it.
+  // Address changed — re-place the business at the centre of its new PIN code / city, so
+  // distance search finds it where it now is. A map pin the owner has just set or moved is
+  // kept as it is. Note the edit forms send the business's OLD pin back unchanged with every
+  // save, so "a pin was sent" is not enough: only a pin that differs from the stored one
+  // counts. (Treating the old pin as new is why a changed PIN code never moved the business.)
   const addressChanged =
     (input.postalCode !== undefined && input.postalCode !== existing.postalCode) ||
-    (input.city !== undefined && input.city !== existing.city);
-  const pinned = input.latitude != null && input.longitude != null;
+    (input.city !== undefined && input.city !== existing.city) ||
+    (input.state !== undefined && input.state !== existing.state);
+  const differs = (sent: number | null | undefined, stored: number | null) =>
+    sent != null && (stored == null || Math.abs(sent - stored) > 1e-7);
+  const pinMoved =
+    input.latitude != null &&
+    input.longitude != null &&
+    (differs(input.latitude, existing.latitude) || differs(input.longitude, existing.longitude));
   const coords =
-    !pinned && (addressChanged || existing.latitude == null || existing.longitude == null)
+    !pinMoved && (addressChanged || existing.latitude == null || existing.longitude == null)
       ? await guessCoords({
           postalCode: input.postalCode ?? existing.postalCode,
           city: input.city ?? existing.city,
