@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { logger } from '@/utils/logger';
 import { ApiError } from '@/utils/ApiError';
 import {
   compareBySort,
@@ -260,11 +261,18 @@ async function guessCoords(input: {
 }): Promise<{ latitude: number; longitude: number } | null> {
   if (input.latitude != null && input.longitude != null) return null;
   if (!input.postalCode && !input.city && !input.state) return null;
-  const origin = await resolveOrigin({
+  const place = {
     postalCode: input.postalCode ?? undefined,
     city: input.city ?? undefined,
     state: input.state ?? undefined,
-  });
+  };
+  let origin = await resolveOrigin(place);
+  if (!origin) {
+    // The free geocoder sometimes rate-limits or times out; one retry avoids silently
+    // leaving a business at its old spot because of a single hiccup.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    origin = await resolveOrigin(place);
+  }
   return origin ? { latitude: origin.lat, longitude: origin.lng } : null;
 }
 
@@ -333,6 +341,18 @@ async function update(userId: string, id: string, input: UpdateProviderInput) {
           state: input.state ?? existing.state,
         })
       : null;
+
+  if (addressChanged && !pinMoved) {
+    if (coords) {
+      logger.info(
+        `[provider] ${id} address changed → re-placed at ${coords.latitude}, ${coords.longitude}`,
+      );
+    } else {
+      logger.warn(
+        `[provider] ${id} address changed but the new PIN/city could not be located — coordinates left as they were`,
+      );
+    }
+  }
 
   const provider = await prisma.provider.update({
     where: { id },
