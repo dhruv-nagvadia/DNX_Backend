@@ -254,7 +254,7 @@ async function changePassword(userId: string, currentPassword: string, newPasswo
 }
 
 const otpEmailHtml = (otp: string) => `
-  <p>Your DNX verification code is:</p>
+  <p>Your Saral verification code is:</p>
   <p style="font-size:28px;font-weight:700;letter-spacing:6px">${otp}</p>
   <p>This code expires in ${OTP_EXPIRY_MIN} minutes. If you didn't request this, you can ignore this email.</p>
 `;
@@ -279,7 +279,7 @@ async function requestPasswordReset(email: string, role: Role): Promise<void> {
     },
   });
 
-  await sendEmail(user.email, 'Your DNX password reset code', otpEmailHtml(otp), otp);
+  await sendEmail(user.email, 'Your Saral password reset code', otpEmailHtml(otp), otp);
 }
 
 /** Verifies the emailed code and sets a new password. */

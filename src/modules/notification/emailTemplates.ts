@@ -69,6 +69,6 @@ export function simpleEmailHtml(opts: { intro: string; details?: DetailRow[]; ou
   <p>${escapeHtml(opts.intro)}</p>
   ${rows ? `<table style="border-collapse:collapse;margin:12px 0">${rows}</table>` : ''}
   ${opts.outro ? `<p>${escapeHtml(opts.outro)}</p>` : ''}
-  <p style="color:#888;font-size:12px">— DNX</p>
+  <p style="color:#888;font-size:12px">— Saral</p>
 `;
 }

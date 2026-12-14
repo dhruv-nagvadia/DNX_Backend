@@ -38,7 +38,7 @@ const envSchema = z.object({
   // skipped with a console warning instead of failing — lets the app run
   // before you've signed up for Resend and added a real key.
   RESEND_API_KEY: z.string().optional(),
-  EMAIL_FROM: z.string().default('DNX <onboarding@resend.dev>'),
+  EMAIL_FROM: z.string().default('Saral <onboarding@resend.dev>'),
 
   // Push notifications (Firebase Cloud Messaging). Either the service-account
   // JSON base64-encoded (handy for hosted env vars) or a path to the JSON file.

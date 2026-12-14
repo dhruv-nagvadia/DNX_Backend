@@ -301,9 +301,9 @@ async function update(userId: string, id: string, input: UpdateProviderInput) {
     if (!category) throw ApiError.badRequest('Invalid categoryId');
   }
 
-  // DNX turned Cash on Delivery off for this business — only DNX can turn it back on.
+  // Saral turned Cash on Delivery off for this business — only Saral can turn it back on.
   if (input.codEnabled === true && existing.codDisabledByAdmin) {
-    throw ApiError.forbidden('Cash on Delivery has been turned off for this business by DNX. Contact support.');
+    throw ApiError.forbidden('Cash on Delivery has been turned off for this business by Saral. Contact support.');
   }
 
   const codChanged = input.codEnabled !== undefined && input.codEnabled !== existing.codEnabled;

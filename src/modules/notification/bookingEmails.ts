@@ -128,7 +128,7 @@ async function send(bookingId: string, event: BookingEmailEvent): Promise<void> 
         owner(
           `New booking — ${b.service.name}`,
           `You have a new booking request at ${biz}.`,
-          'Open your DNX dashboard to confirm or decline it before the start time.',
+          'Open your Saral dashboard to confirm or decline it before the start time.',
         ),
       ]);
       break;
@@ -169,7 +169,7 @@ async function send(bookingId: string, event: BookingEmailEvent): Promise<void> 
       await owner(
         `Booking rescheduled — ${b.service.name}`,
         `${b.user.fullName} moved their booking at ${biz} from ${formatDateTimeIST(event.previousStart)} to ${formatDateTimeIST(b.startTime)}.`,
-        'It needs your confirmation again — open your DNX dashboard to confirm it.',
+        'It needs your confirmation again — open your Saral dashboard to confirm it.',
       );
       break;
   }

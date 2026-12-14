@@ -449,7 +449,7 @@ async function startOrderCheckout(userId: string, input: CartCheckoutInput | Cre
     keyId: env.RAZORPAY_KEY_ID as string,
     amount: total,
     currency,
-    name: plans.length === 1 ? plans[0].businessName : 'DNX',
+    name: plans.length === 1 ? plans[0].businessName : 'Saral',
     description: (plans.length === 1
       ? `Order at ${names}`
       : `${plans.length} store orders: ${names}`

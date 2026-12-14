@@ -39,17 +39,17 @@ export interface LedgerEntry {
   commissionMinor: number;
   /**
    * The gateway fee passed on to the provider (provider terms: the ~2% online
-   * payment fee comes out of their payout). Only on online money DNX still
-   * holds — a fully refunded sale passes on nothing (DNX absorbs that fee),
+   * payment fee comes out of their payout). Only on online money Saral still
+   * holds — a fully refunded sale passes on nothing (Saral absorbs that fee),
    * and a partial refund passes on the fee for the part that was kept.
    */
   providerFeeMinor: number;
   /** keptMinor − commissionMinor − providerFeeMinor: the provider's share. */
   earningMinor: number;
   /**
-   * What this sale adds to what DNX pays the provider: online money held minus
+   * What this sale adds to what Saral pays the provider: online money held minus
    * commission and the passed-on gateway fee. Negative for a cash sale with
-   * commission (taken off what DNX owes them).
+   * commission (taken off what Saral owes them).
    */
   payableMinor: number;
   /** Money still sitting with the platform for this sale (online, net of refunds). */

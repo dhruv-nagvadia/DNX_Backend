@@ -121,7 +121,7 @@ async function detail(userId: string) {
 
   return {
     user,
-    // What DNX owes them (positive) or they owe DNX (negative) — relevant context for a block decision.
+    // What Saral owes them (positive) or they owe Saral (negative) — relevant context for a block decision.
     balanceMinor: balance.balanceMinor,
     businesses: businesses.map((b) => ({ ...b, ...counts.get(b.id)! })),
   };
@@ -171,7 +171,7 @@ async function setBusinessBlocked(businessId: string, isBlocked: boolean, reason
 /**
  * Turns Cash on Delivery off (or back on) for one business. Off switches the
  * business's own codEnabled and every product's, which every customer-facing
- * check already respects; `codDisabledByAdmin` records that it was DNX, so the
+ * check already respects; `codDisabledByAdmin` records that it was Saral, so the
  * owner can't flip it back. Turning it back on restores COD for the business
  * and all its products.
  */

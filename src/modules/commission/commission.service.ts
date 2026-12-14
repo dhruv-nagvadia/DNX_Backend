@@ -466,8 +466,8 @@ async function providerEarnings(ownerId: string, range: DateRange, businessId?: 
       earningMinor: r.entry.earningMinor,
       onlineMinor: r.entry.onlineHeldMinor,
       cashMinor: r.entry.cashMinor,
-      // What this one sale adds to (or, for cash sales, takes off) what DNX
-      // pays the provider: the online money DNX holds, minus its commission
+      // What this one sale adds to (or, for cash sales, takes off) what Saral
+      // pays the provider: the online money Saral holds, minus its commission
       // and the gateway fee.
       payableMinor: r.entry.payableMinor,
     })),
@@ -488,8 +488,8 @@ function seriesKey(d: Date, groupBy: GroupBy): string {
 async function adminOverview(range: DateRange, groupBy: GroupBy) {
   const rows = await loadRows({});
 
-  // gatewayFeesMinor = what the gateway charged DNX; totals.gatewayFeeMinor =
-  // the part passed on to providers (so DNX only bears fees on refunded sales).
+  // gatewayFeesMinor = what the gateway charged Saral; totals.gatewayFeeMinor =
+  // the part passed on to providers (so Saral only bears fees on refunded sales).
   const totals = { ...emptyTotals(), gatewayFeesMinor: 0, profitMinor: 0 };
   const upcoming = emptyTotals();
   const buckets = new Map<
@@ -544,7 +544,7 @@ async function adminOverview(range: DateRange, groupBy: GroupBy) {
   return { range, groupBy, totals, upcoming, series };
 }
 
-/** One provider account's running balance (what DNX owes them, or they owe DNX). */
+/** One provider account's running balance (what Saral owes them, or they owe Saral). */
 async function ownerBalance(ownerId: string) {
   const [rows, payoutMap] = await Promise.all([loadRows({ ownerId }), payoutTotals(ownerId)]);
   return balanceOf(rows, payoutMap.get(ownerId));
@@ -600,7 +600,7 @@ interface Agg {
   completedCount: number;
   /** Value of completed sales (plus payments kept after a no-show / late cancel). */
   grossMinor: number;
-  /** Of that, paid through the gateway (DNX holds it). */
+  /** Of that, paid through the gateway (Saral holds it). */
   onlineMinor: number;
   /** Of that, collected in person by the provider (cash / COD / the cash part of a partial). */
   cashMinor: number;
@@ -610,7 +610,7 @@ interface Agg {
   providerFeeMinor: number;
   /** What the providers keep after commission and the passed-on gateway fee. */
   earningMinor: number;
-  /** Online money held minus commission and passed-on fees: what DNX still has to pass on. Negative = to take back. */
+  /** Online money held minus commission and passed-on fees: what Saral still has to pass on. Negative = to take back. */
   payableMinor: number;
   upcomingCount: number;
   upcomingMinor: number;
@@ -699,7 +699,7 @@ function toTransaction(r: LedgerRow, shared?: SharedPayment) {
     // Of that fee, the part passed on to the provider.
     providerFeeMinor: e.providerFeeMinor,
     earningMinor: e.earningMinor,
-    // Online money DNX holds for this sale minus its commission and the
+    // Online money Saral holds for this sale minus its commission and the
     // passed-on gateway fee. For a cash sale that's just −commission.
     payableMinor: e.payableMinor,
   };
