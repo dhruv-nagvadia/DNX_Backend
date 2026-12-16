@@ -3,7 +3,7 @@ import { Role } from '@prisma/client';
 import { validate } from '@/middlewares/validate';
 import { requireAuth, requireRole } from '@/middlewares/auth.middleware';
 import { requireNotBlocked } from '@/middlewares/requireNotBlocked';
-import { authLimiter } from '@/middlewares/rateLimit';
+import { authLimiter, emailCodeLimiter } from '@/middlewares/rateLimit';
 import { imageUpload } from '@/middlewares/upload';
 import { providerController } from './provider.controller';
 import {
@@ -35,6 +35,8 @@ import { authController } from '@/modules/auth/auth.controller';
 import {
   loginSchema,
   registerSchema,
+  sendEmailCodeSchema,
+  verifyEmailCodeSchema,
   requestPasswordResetSchema,
   resetPasswordSchema,
 } from '@/modules/auth/auth.validation';
@@ -50,6 +52,18 @@ import {
 export const providerRoutes = Router();
 
 // Provider auth (public) — rate-limited, same as customer auth.
+providerRoutes.post(
+  '/auth/email/send-code',
+  emailCodeLimiter,
+  validate(sendEmailCodeSchema),
+  authController.sendEmailCodeProvider,
+);
+providerRoutes.post(
+  '/auth/email/verify-code',
+  emailCodeLimiter,
+  validate(verifyEmailCodeSchema),
+  authController.verifyEmailCodeProvider,
+);
 providerRoutes.post(
   '/auth/register',
   authLimiter,
@@ -195,7 +209,11 @@ providerRoutes.patch(
 
 // Discount coupons within a business
 providerRoutes.get('/businesses/:id/coupons', couponController.list);
-providerRoutes.post('/businesses/:id/coupons', validate(createCouponSchema), couponController.create);
+providerRoutes.post(
+  '/businesses/:id/coupons',
+  validate(createCouponSchema),
+  couponController.create,
+);
 providerRoutes.patch(
   '/businesses/:id/coupons/:couponId',
   validate(updateCouponSchema),

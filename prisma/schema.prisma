@@ -20,6 +20,21 @@ enum Role {
   ADMIN
 }
 
+// A one-time code emailed during sign-up, proving the person owns the address
+// before an account is created. One live row per (email, account type); it is
+// replaced on every resend and deleted once the code is verified.
+model EmailVerification {
+  id         String   @id @default(cuid())
+  email      String
+  role       Role
+  otpHash    String
+  expiresAt  DateTime
+  attempts   Int      @default(0)
+  lastSentAt DateTime @default(now())
+
+  @@unique([email, role])
+}
+
 enum BookingStatus {
   PENDING
   CONFIRMED

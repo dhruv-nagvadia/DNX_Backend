@@ -39,6 +39,16 @@ const envSchema = z.object({
   // before you've signed up for Resend and added a real key.
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().default('Saral <onboarding@resend.dev>'),
+  // Optional: send mail through an SMTP account (e.g. a Gmail address + app password) instead of
+  // Resend. Lets codes reach any recipient before you own a domain. When both are set, SMTP wins.
+  SMTP_HOST: z.string().default('smtp.gmail.com'),
+  SMTP_PORT: z.coerce.number().default(465),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  // Sign-up needs a code emailed to the address before the account is created.
+  // Set to "off" only where email isn't set up yet (it then lets sign-up through
+  // unverified); with a Resend key in place, leave it on.
+  EMAIL_VERIFICATION: z.enum(['on', 'off']).default('on'),
 
   // Push notifications (Firebase Cloud Messaging). Either the service-account
   // JSON base64-encoded (handy for hosted env vars) or a path to the JSON file.

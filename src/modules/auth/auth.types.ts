@@ -8,6 +8,8 @@ export interface RegisterInput {
   postalCode?: string;
   city?: string;
   state?: string;
+  /** Proof the email address was verified (from verify-code); required at sign-up unless verification is off. */
+  emailToken?: string;
 }
 
 export interface LoginInput {

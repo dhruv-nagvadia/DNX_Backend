@@ -13,7 +13,10 @@ export const apiLimiter = rateLimit({
   limit: 300,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, message: 'Too many requests. Please slow down and try again shortly.' },
+  message: {
+    success: false,
+    message: 'Too many requests. Please slow down and try again shortly.',
+  },
   skip: skipInDev,
 });
 
@@ -26,6 +29,19 @@ export const apiLimiter = rateLimit({
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many attempts. Please try again later.' },
+  skip: skipInDev,
+});
+
+/**
+ * Sign-up email codes (send + verify). Each code also has its own attempt cap and a resend
+ * cooldown on the server, so this only needs to stop one address spraying many mailboxes.
+ */
+export const emailCodeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
   standardHeaders: true,
   legacyHeaders: false,
   message: { success: false, message: 'Too many attempts. Please try again later.' },

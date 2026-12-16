@@ -20,6 +20,30 @@ const loginCustomer = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, result, 'Logged in successfully');
 });
 
+const sendEmailCodeCustomer = asyncHandler(async (req: Request, res: Response) => {
+  const result = await authService.sendEmailVerification(req.body.email, Role.USER, req.body.phone);
+  sendSuccess(res, result, 'Verification code sent');
+});
+
+const verifyEmailCodeCustomer = asyncHandler(async (req: Request, res: Response) => {
+  const result = await authService.verifyEmailCode(req.body.email, Role.USER, req.body.code);
+  sendSuccess(res, result, 'Email verified');
+});
+
+const sendEmailCodeProvider = asyncHandler(async (req: Request, res: Response) => {
+  const result = await authService.sendEmailVerification(
+    req.body.email,
+    Role.PROVIDER,
+    req.body.phone,
+  );
+  sendSuccess(res, result, 'Verification code sent');
+});
+
+const verifyEmailCodeProvider = asyncHandler(async (req: Request, res: Response) => {
+  const result = await authService.verifyEmailCode(req.body.email, Role.PROVIDER, req.body.code);
+  sendSuccess(res, result, 'Email verified');
+});
+
 const registerProvider = asyncHandler(async (req: Request, res: Response) => {
   const result = await authService.register(req.body, Role.PROVIDER);
   sendSuccess(res, result, 'Registered successfully', 201);
@@ -80,7 +104,12 @@ const requestPasswordResetProvider = asyncHandler(async (req: Request, res: Resp
 });
 
 const resetPasswordProvider = asyncHandler(async (req: Request, res: Response) => {
-  await authService.resetPassword(req.body.email, Role.PROVIDER, req.body.otp, req.body.newPassword);
+  await authService.resetPassword(
+    req.body.email,
+    Role.PROVIDER,
+    req.body.otp,
+    req.body.newPassword,
+  );
   sendSuccess(res, null, 'Password reset');
 });
 
@@ -91,6 +120,10 @@ const deleteAccount = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const authController = {
+  sendEmailCodeCustomer,
+  verifyEmailCodeCustomer,
+  sendEmailCodeProvider,
+  verifyEmailCodeProvider,
   registerCustomer,
   loginCustomer,
   registerProvider,

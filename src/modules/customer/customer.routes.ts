@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { Role } from '@prisma/client';
 import { validate } from '@/middlewares/validate';
 import { requireAuth, requireRole } from '@/middlewares/auth.middleware';
-import { authLimiter } from '@/middlewares/rateLimit';
+import { authLimiter, emailCodeLimiter } from '@/middlewares/rateLimit';
 import { customerController } from './customer.controller';
 import { couponController } from '@/modules/coupon/coupon.controller';
 import { validateCouponSchema } from '@/modules/coupon/coupon.validation';
@@ -23,6 +23,8 @@ import { authController } from '@/modules/auth/auth.controller';
 import {
   loginSchema,
   registerSchema,
+  sendEmailCodeSchema,
+  verifyEmailCodeSchema,
   requestPasswordResetSchema,
   resetPasswordSchema,
 } from '@/modules/auth/auth.validation';
@@ -35,6 +37,18 @@ export const customerRoutes = Router();
 
 // Customer auth (public) — rate-limited, since these are the classic
 // brute-force / credential-stuffing / OTP-spam targets.
+customerRoutes.post(
+  '/auth/email/send-code',
+  emailCodeLimiter,
+  validate(sendEmailCodeSchema),
+  authController.sendEmailCodeCustomer,
+);
+customerRoutes.post(
+  '/auth/email/verify-code',
+  emailCodeLimiter,
+  validate(verifyEmailCodeSchema),
+  authController.verifyEmailCodeCustomer,
+);
 customerRoutes.post(
   '/auth/register',
   authLimiter,
@@ -65,7 +79,10 @@ customerRoutes.get('/providers', validate(listProviderSchema), customerControlle
 customerRoutes.get('/providers/:id/booked-slots', customerController.bookedSlots);
 customerRoutes.get('/providers/:id/reviews', reviewController.listPublic);
 customerRoutes.get('/providers/:id/coupons', couponController.listPublic);
-customerRoutes.get('/providers/:id/platform-coupons', platformCouponController.listApplicableForProvider);
+customerRoutes.get(
+  '/providers/:id/platform-coupons',
+  platformCouponController.listApplicableForProvider,
+);
 customerRoutes.get('/platform-coupons', platformCouponController.listPublic);
 customerRoutes.get('/products', validate(searchProductSchema), productController.searchPublic);
 customerRoutes.get('/product-types', productController.listProductTypes);

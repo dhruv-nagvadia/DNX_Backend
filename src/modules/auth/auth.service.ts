@@ -3,8 +3,8 @@ import bcrypt from 'bcryptjs';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { Prisma, Role, User } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { env } from '@/config';
-import { sendEmail } from '@/lib/email';
+import { env, isDev } from '@/config';
+import { isEmailConfigured, sendEmail } from '@/lib/email';
 import { ApiError } from '@/utils/ApiError';
 import { AuthResult, AuthTokens, LoginInput, RegisterInput } from './auth.types';
 import { AuthPayload } from '@/middlewares/auth.middleware';
@@ -30,7 +30,9 @@ function normalizeEmail(email: string): string {
 
 /** The account of this type that owns the email (case-insensitive), if any. */
 function findAccountByEmail(email: string, role: Role) {
-  return prisma.user.findFirst({ where: { email: { equals: normalizeEmail(email), mode: 'insensitive' }, role } });
+  return prisma.user.findFirst({
+    where: { email: { equals: normalizeEmail(email), mode: 'insensitive' }, role },
+  });
 }
 
 /**
@@ -82,11 +84,132 @@ function toAuthResult(user: User): AuthResult {
  * an account they just made. If the retry carries the password the account was created with, and
  * the account is brand new, sign them in instead of failing. The password proves it's theirs.
  */
-async function resumeInterruptedSignup(existing: User, password: string): Promise<AuthResult | null> {
+async function resumeInterruptedSignup(
+  existing: User,
+  password: string,
+): Promise<AuthResult | null> {
   if (!existing.isActive || existing.isBlocked) return null;
   if (Date.now() - existing.createdAt.getTime() > SIGNUP_RETRY_WINDOW_MS) return null;
   if (!(await bcrypt.compare(password, existing.passwordHash))) return null;
   return toAuthResult(existing);
+}
+
+const VERIFY_RESEND_COOLDOWN_MS = 30_000;
+const VERIFY_TOKEN_TTL = '30m';
+
+/** Signs/verifies the "email verified" proof. Derived from the access secret so it can never double as a login token. */
+const verifyTokenSecret = () =>
+  crypto.createHmac('sha256', env.JWT_ACCESS_SECRET).update('email-verification').digest('hex');
+
+const verificationEmailHtml = (otp: string) => `
+  <p>Welcome to Saral! Use this code to verify your email address:</p>
+  <p style="font-size:28px;font-weight:700;letter-spacing:6px">${otp}</p>
+  <p>This code expires in ${OTP_EXPIRY_MIN} minutes. If you didn't try to create an account, you can ignore this email.</p>
+`;
+
+/**
+ * Step 1 of sign-up: emails a 6-digit code to prove the person owns the address.
+ * Resolves `required: false` when verification is switched off for this server, so clients can
+ * skip the step. Taken emails/phones are reported here, before any code is sent.
+ */
+async function sendEmailVerification(
+  emailInput: string,
+  role: Role,
+  phone?: string,
+): Promise<{ required: boolean }> {
+  if (env.EMAIL_VERIFICATION === 'off') return { required: false };
+
+  const email = normalizeEmail(emailInput);
+  if (await findAccountByEmail(email, role)) {
+    throw ApiError.conflict(role === Role.PROVIDER ? BUSINESS_EMAIL_TAKEN : EMAIL_TAKEN);
+  }
+  if (phone && (await isPhoneTaken(phone, role))) throw ApiError.conflict(PHONE_TAKEN);
+
+  const previous = await prisma.emailVerification.findUnique({
+    where: { email_role: { email, role } },
+  });
+  if (previous && Date.now() - previous.lastSentAt.getTime() < VERIFY_RESEND_COOLDOWN_MS) {
+    throw new ApiError(429, 'Please wait a few seconds before asking for another code.');
+  }
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const data = {
+    otpHash: await bcrypt.hash(otp, SALT_ROUNDS),
+    expiresAt: new Date(Date.now() + OTP_EXPIRY_MIN * 60_000),
+    attempts: 0,
+    lastSentAt: new Date(),
+  };
+  await prisma.emailVerification.upsert({
+    where: { email_role: { email, role } },
+    create: { email, role, ...data },
+    update: data,
+  });
+
+  const sent = await sendEmail(
+    email,
+    'Your Saral verification code',
+    verificationEmailHtml(otp),
+    otp,
+  );
+  // With no email provider set up, local development still works (the code is in the server log).
+  // Anywhere else, never let someone through — or leave them waiting for a mail that isn't coming.
+  if (!sent && !(isDev && !isEmailConfigured())) {
+    await prisma.emailVerification.deleteMany({ where: { email, role } });
+    // 422 rather than 503: the apps replace every 5xx message with a generic one, and this text is the useful part.
+    throw new ApiError(
+      422,
+      "We couldn't send the verification email. Check the address and try again in a moment.",
+    );
+  }
+  return { required: true };
+}
+
+/** Step 2: checks the emailed code and hands back a short-lived proof to attach to the sign-up. */
+async function verifyEmailCode(
+  emailInput: string,
+  role: Role,
+  code: string,
+): Promise<{ emailToken: string | null }> {
+  if (env.EMAIL_VERIFICATION === 'off') return { emailToken: null };
+
+  const email = normalizeEmail(emailInput);
+  const row = await prisma.emailVerification.findUnique({ where: { email_role: { email, role } } });
+  if (!row) throw ApiError.badRequest('Invalid or expired code. Request a new one.');
+  if (row.expiresAt < new Date())
+    throw ApiError.badRequest('This code has expired. Request a new one.');
+  if (row.attempts >= MAX_OTP_ATTEMPTS)
+    throw ApiError.badRequest('Too many attempts. Request a new code.');
+
+  if (!(await bcrypt.compare(code, row.otpHash))) {
+    await prisma.emailVerification.update({
+      where: { id: row.id },
+      data: { attempts: { increment: 1 } },
+    });
+    throw ApiError.badRequest('Incorrect code');
+  }
+
+  await prisma.emailVerification.delete({ where: { id: row.id } });
+  const emailToken = jwt.sign({ purpose: 'email-verified', email, role }, verifyTokenSecret(), {
+    expiresIn: VERIFY_TOKEN_TTL,
+  } as SignOptions);
+  return { emailToken };
+}
+
+/** Sign-up gate: the proof must be genuine, unexpired, and for this exact email and account type. */
+function assertEmailVerified(token: string | undefined, email: string, role: Role): void {
+  if (env.EMAIL_VERIFICATION === 'off') return;
+  if (!token) throw ApiError.badRequest('Please verify your email address first.');
+  try {
+    const p = jwt.verify(token, verifyTokenSecret()) as {
+      purpose?: string;
+      email?: string;
+      role?: string;
+    };
+    if (p.purpose === 'email-verified' && p.email === email && p.role === role) return;
+  } catch {
+    // fall through — expired or tampered
+  }
+  throw ApiError.badRequest('Your email verification has expired. Please verify your email again.');
 }
 
 async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
@@ -104,6 +227,7 @@ async function register(input: RegisterInput, role: Role): Promise<AuthResult> {
   if (input.phone && (await isPhoneTaken(input.phone, role))) {
     throw ApiError.conflict(PHONE_TAKEN);
   }
+  assertEmailVerified(input.emailToken, email, role);
 
   const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
   try {
@@ -153,7 +277,8 @@ async function refresh(refreshToken: string): Promise<AuthTokens> {
       where: { id: decoded.sub },
       select: { isBlocked: true },
     });
-    if (account?.isBlocked) throw ApiError.forbidden('Your account has been blocked. Contact support.');
+    if (account?.isBlocked)
+      throw ApiError.forbidden('Your account has been blocked. Contact support.');
     return signTokens({ sub: decoded.sub, role: decoded.role });
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -352,6 +477,8 @@ async function deleteAccount(userId: string, password: string): Promise<void> {
 }
 
 export const authService = {
+  sendEmailVerification,
+  verifyEmailCode,
   register,
   login,
   refresh,
