@@ -1,3 +1,5 @@
+import { logger } from '@/utils/logger';
+
 import { ReverseGeocodeResult } from './geo.types';
 
 interface NominatimAddress {
@@ -73,19 +75,29 @@ async function forwardGeocode(input: {
 
   try {
     const url = `https://nominatim.openstreetmap.org/search?${params.toString()}`;
-    const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' } });
-    if (!res.ok) return null;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      logger.warn(`[geo] forward geocode failed: HTTP ${res.status} for ${params.toString()}`);
+      return null;
+    }
 
     const results = (await res.json()) as NominatimSearchResult[];
     const best = results[0];
-    if (!best?.lat || !best?.lon) return null;
+    if (!best?.lat || !best?.lon) {
+      logger.warn(`[geo] forward geocode found nothing for ${params.toString()}`);
+      return null;
+    }
 
     const latitude = Number(best.lat);
     const longitude = Number(best.lon);
     if (Number.isNaN(latitude) || Number.isNaN(longitude)) return null;
 
     return { latitude, longitude };
-  } catch {
+  } catch (e) {
+    logger.warn(`[geo] forward geocode error for ${params.toString()}: ${String(e)}`);
     return null;
   }
 }

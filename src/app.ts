@@ -51,13 +51,24 @@ export function createApp(): Application {
   // Serve uploaded business images.
   app.use('/uploads', express.static(UPLOAD_DIR));
   // …and the ones stored in the database (everything uploaded from now on).
-  app.get('/uploads/:id', asyncHandler(async (req, res) => serveUploadedImage(req, res)));
+  app.get(
+    '/uploads/:id',
+    asyncHandler(async (req, res) => serveUploadedImage(req, res)),
+  );
   // Serve curated static assets (e.g. category/product-type browse images) —
   // distinct from /uploads, which is for user-submitted provider/product photos.
   app.use('/assets', express.static(path.resolve(process.cwd(), 'public')));
 
   // Health check (used by load balancers / uptime monitors)
-  app.get('/health', (_req, res) => res.json({ success: true, message: 'ok', payments: paymentMode() }));
+  // `version` is the commit Render built (RENDER_GIT_COMMIT), so a deploy can be verified from outside.
+  app.get('/health', (_req, res) =>
+    res.json({
+      success: true,
+      message: 'ok',
+      payments: paymentMode(),
+      version: process.env.RENDER_GIT_COMMIT?.slice(0, 7) ?? null,
+    }),
+  );
 
   // All versioned API routes
   app.use('/api/v1', apiLimiter, apiRouter);

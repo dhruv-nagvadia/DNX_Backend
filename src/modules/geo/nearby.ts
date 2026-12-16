@@ -39,7 +39,7 @@ export interface Origin {
 
 // PIN-code / city centres barely move — cache lookups for the life of the
 // process (also keeps us well inside Nominatim's 1-request-per-second policy).
-const originCache = new Map<string, Origin | null>();
+const originCache = new Map<string, Origin>();
 
 /**
  * Where to measure distance from: the customer's own coordinates (GPS) when
@@ -61,8 +61,9 @@ export async function resolveOrigin(q: {
     return null;
   }
   const key = [q.postalCode, q.city, q.state].map((v) => (v ?? '').trim().toLowerCase()).join('|');
-  if (originCache.has(key)) {
-    return originCache.get(key) ?? null;
+  const cached = originCache.get(key);
+  if (cached) {
+    return cached;
   }
   // A full 6-digit PIN is the most precise; otherwise try city/state.
   const byPin =
@@ -73,7 +74,12 @@ export async function resolveOrigin(q: {
     byPin ??
     (q.city || q.state ? await geoService.forwardGeocode({ city: q.city, state: q.state }) : null);
   const origin = point ? { lat: point.latitude, lng: point.longitude } : null;
-  originCache.set(key, origin);
+  // Only remember a place we actually found. A failed lookup (the free geocoder is
+  // sometimes busy or rate-limited) must not be cached: it would make every later lookup
+  // for the same PIN fail instantly until the server restarts.
+  if (origin) {
+    originCache.set(key, origin);
+  }
   return origin;
 }
 
