@@ -1,8 +1,10 @@
 import { logger } from '@/utils/logger';
 
-import { ReverseGeocodeResult } from './geo.types';
+import { PlaceResult, ReverseGeocodeResult } from './geo.types';
 
 interface NominatimAddress {
+  road?: string;
+  house_number?: string;
   suburb?: string;
   neighbourhood?: string;
   city?: string;
@@ -102,4 +104,187 @@ async function forwardGeocode(input: {
   }
 }
 
-export const geoService = { reverseGeocode, forwardGeocode };
+interface NominatimPlace {
+  lat?: string;
+  lon?: string;
+  name?: string;
+  display_name?: string;
+  address?: NominatimAddress;
+}
+
+// Search results are cached for a while: typing re-asks the same few queries, and
+// Nominatim's policy is about one request per second for the whole server.
+const SEARCH_TTL_MS = 10 * 60 * 1000;
+const SEARCH_CACHE_MAX = 300;
+const searchCache = new Map<string, { at: number; items: PlaceResult[] }>();
+
+/**
+ * Where the provider is looking, so nearby places rank first (e.g. Gujarat for a Gujarat user).
+ * Used when the app doesn't send one — Ahmedabad, the platform's default city.
+ */
+const DEFAULT_BIAS = { lat: 23.0225, lng: 72.5714 };
+const INDIA_BBOX = '68.1,6.5,97.4,35.7'; // minLon,minLat,maxLon,maxLat
+
+interface PhotonFeature {
+  geometry?: { coordinates?: [number, number] };
+  properties?: {
+    name?: string;
+    housenumber?: string;
+    street?: string;
+    district?: string;
+    locality?: string;
+    city?: string;
+    county?: string;
+    state?: string;
+    postcode?: string;
+    countrycode?: string;
+  };
+}
+
+/** Administrative areas (taluka, tehsil…) are not what people call their town — keep them out of labels and the city. */
+const isAdminArea = (name?: string | null) =>
+  !!name && /taluka|tehsil|tahsil|mandal|\b(block|district)\b/i.test(name);
+
+/** Type-ahead search (Photon, OpenStreetMap data) — built for as-you-type use and can favour a location. */
+async function searchPhoton(
+  query: string,
+  bias: { lat: number; lng: number },
+): Promise<PlaceResult[]> {
+  const params = new URLSearchParams({
+    q: query,
+    limit: '10',
+    lang: 'en',
+    lat: String(bias.lat),
+    lon: String(bias.lng),
+    location_bias_scale: '0.5',
+    bbox: INDIA_BBOX,
+  });
+  const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
+    headers: { 'User-Agent': USER_AGENT },
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+  const items: PlaceResult[] = [];
+  for (const f of ((await res.json()) as { features?: PhotonFeature[] }).features ?? []) {
+    const p = f.properties ?? {};
+    const [longitude, latitude] = f.geometry?.coordinates ?? [];
+    if (p.countrycode !== 'IN' || latitude == null || longitude == null) continue;
+
+    const locality = [p.district, p.locality].find((x) => x && !isAdminArea(x)) ?? null;
+    const city = [p.city, p.county].find((x) => x && !isAdminArea(x)) ?? null;
+    const street = [p.housenumber, p.street].filter(Boolean).join(' ') || null;
+    const address = [street, locality].filter(Boolean).join(', ') || null;
+    const label = [
+      ...new Set([p.name, locality, city].filter((x): x is string => !!x && x !== p.state)),
+    ]
+      .slice(0, 3)
+      .join(', ');
+    if (!label) continue;
+
+    items.push({
+      label,
+      latitude,
+      longitude,
+      address,
+      city,
+      state: p.state ?? null,
+      postalCode: p.postcode ?? null,
+    });
+  }
+  return items;
+}
+
+/** Fallback search (Nominatim) for when Photon is down or finds nothing. */
+async function searchNominatim(query: string): Promise<PlaceResult[]> {
+  const params = new URLSearchParams({
+    q: query,
+    format: 'json',
+    addressdetails: '1',
+    limit: '6',
+    countrycodes: 'in',
+  });
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+    headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+  const items: PlaceResult[] = [];
+  for (const p of (await res.json()) as NominatimPlace[]) {
+    const latitude = Number(p.lat);
+    const longitude = Number(p.lon);
+    if (!p.lat || !p.lon || Number.isNaN(latitude) || Number.isNaN(longitude)) continue;
+
+    const addr = p.address ?? {};
+    const locality = addr.suburb ?? addr.neighbourhood ?? null;
+    const city =
+      addr.city ?? addr.town ?? addr.village ?? addr.state_district ?? addr.county ?? null;
+    const street = [addr.house_number, addr.road].filter(Boolean).join(' ') || null;
+    const address = [street, locality].filter(Boolean).join(', ') || null;
+    const label =
+      [...new Set([p.name, locality ?? city].filter(Boolean))].join(', ') ||
+      (p.display_name ?? '').split(',').slice(0, 2).join(',').trim();
+
+    items.push({
+      label: label || 'Selected place',
+      latitude,
+      longitude,
+      address,
+      city,
+      state: addr.state ?? null,
+      postalCode: addr.postcode ?? null,
+    });
+  }
+  return items;
+}
+
+/**
+ * Looks a place up by name/address/landmark (India only) for the "pin your business" map.
+ * Each result carries coordinates plus the address parts, so picking one can fill the whole form.
+ * `near` ranks places close to the provider first; without it the default city is used.
+ */
+async function searchPlaces(
+  query: string,
+  near?: { lat: number; lng: number },
+): Promise<PlaceResult[]> {
+  const q = query.trim();
+  const bias = near ?? DEFAULT_BIAS;
+  // ~10 km grid: the same area shares cached answers, a different region doesn't.
+  const key = `${q.toLowerCase()}|${bias.lat.toFixed(1)}|${bias.lng.toFixed(1)}`;
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.at < SEARCH_TTL_MS) return hit.items;
+
+  let items: PlaceResult[] = [];
+  try {
+    items = await searchPhoton(q, bias);
+  } catch (e) {
+    logger.warn(`[geo] photon search failed for "${q}": ${String(e)}`);
+  }
+  if (items.length === 0) {
+    try {
+      items = await searchNominatim(q);
+    } catch (e) {
+      logger.warn(`[geo] nominatim search failed for "${q}": ${String(e)}`);
+      return []; // Don't cache a failure — the next try may work.
+    }
+  }
+
+  // The same name can come back several times (e.g. one road in segments); show it once.
+  const seen = new Set<string>();
+  items = items
+    .filter((i) => {
+      const k = `${i.label.toLowerCase()}|${i.state ?? ''}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .slice(0, 8);
+
+  if (searchCache.size >= SEARCH_CACHE_MAX)
+    searchCache.delete(searchCache.keys().next().value as string);
+  searchCache.set(key, { at: Date.now(), items });
+  return items;
+}
+
+export const geoService = { reverseGeocode, forwardGeocode, searchPlaces };
