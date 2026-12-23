@@ -190,6 +190,7 @@ async function loadRows(filter: LedgerFilter): Promise<LedgerRow[]> {
             commissionBps: true,
             onlinePaidMinor: true,
             gatewayFeeMinor: true,
+            refundRequestStatus: true,
             settledAt: true,
             service: { select: { name: true } },
             provider: providerSelect,
@@ -236,6 +237,7 @@ async function loadRows(filter: LedgerFilter): Promise<LedgerRow[]> {
       commissionBps: b.commissionBps,
       onlinePaidMinor: b.onlinePaidMinor,
       gatewayFeeMinor: b.gatewayFeeMinor,
+      refundPending: b.refundRequestStatus === 'REQUESTED',
     };
     rows.push({
       kind: 'BOOKING',

@@ -45,6 +45,9 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().default(465),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
+  // Google Maps Platform key for the server-side place search + address lookup (Places API (New)
+  // and Geocoding API only). Without it, location search falls back to free OpenStreetMap data.
+  GOOGLE_MAPS_SERVER_KEY: z.string().optional(),
   // Sign-up needs a code emailed to the address before the account is created.
   // Set to "off" only where email isn't set up yet (it then lets sign-up through
   // unverified); with a Resend key in place, leave it on.

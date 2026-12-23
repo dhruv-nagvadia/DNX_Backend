@@ -2,6 +2,7 @@ import { BookingStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
 import { refundPayment } from '@/lib/razorpay';
+import { FREE_CANCEL_HOURS, REFUND_SHOWS_UP, isFreeCancellation } from '@/utils/refund';
 import { haversineKm } from '@/utils/geo';
 import { notificationService, formatINR } from '@/modules/notification/notification.service';
 import { emailBookingEvent } from '@/modules/notification/bookingEmails';
@@ -36,6 +37,10 @@ const bookingSelect = {
   paymentMethod: true,
   paymentStatus: true,
   cancelReason: true,
+  refundRequestStatus: true,
+  refundRequestedAt: true,
+  refundDecidedAt: true,
+  refundDeclineReason: true,
   serviceAddressLine: true,
   travelFeeMinor: true,
   serviceLabel: true,
@@ -72,6 +77,10 @@ const providerBookingSelect = {
   paymentMethod: true,
   paymentStatus: true,
   cancelReason: true,
+  refundRequestStatus: true,
+  refundRequestedAt: true,
+  refundDecidedAt: true,
+  refundDeclineReason: true,
   serviceAddressLine: true,
   serviceLat: true,
   serviceLng: true,
@@ -298,7 +307,7 @@ async function finalizeAfterPayment(bookingId: string): Promise<void> {
     type: 'BOOKING_STATUS',
     title: 'Booking not confirmed',
     body: `Your payment for ${b.serviceLabel ?? b.service.name} arrived after the slot was released and it was taken by someone else. ${
-      refunded ? `${formatINR(refund)} has been refunded.` : 'Your refund is being processed.'
+      refunded ? `${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}.` : 'Your refund is being processed.'
     }`,
     entityType: 'BOOKING',
     entityId: b.id,
@@ -604,7 +613,7 @@ async function updateStatus(
     let body = copy;
     if (status === 'CANCELLED' && refund > 0) {
       body = refunded
-        ? `${copy} — ${formatINR(refund)} has been refunded`
+        ? `${copy} — ${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}`
         : `${copy} — your ${formatINR(refund)} refund is still being processed`;
     } else if (status === 'NO_SHOW') {
       if (booking.paymentMethod === 'CASH') {
@@ -646,7 +655,7 @@ async function updateStatus(
 function refundNote(refund: number, refunded: boolean): string | undefined {
   if (refund <= 0) return undefined;
   return refunded
-    ? `${formatINR(refund)} has been refunded to your original payment method.`
+    ? `${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}.`
     : `Your ${formatINR(refund)} refund is still being processed — contact support if it doesn't appear soon.`;
 }
 
@@ -686,7 +695,7 @@ async function expireUnconfirmed(bookingId: string): Promise<boolean> {
   let body = `Your booking for ${booking.serviceLabel ?? booking.service.name} was cancelled because the business didn't confirm it in time`;
   if (refund > 0) {
     body += refunded
-      ? ` — ${formatINR(refund)} has been refunded`
+      ? ` — ${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}`
       : ` — your ${formatINR(refund)} refund is still being processed`;
   }
   await notificationService.notify({
@@ -727,12 +736,21 @@ async function cancelByCustomer(userId: string, bookingId: string) {
     return present(released!);
   }
 
-  // Cancelling after the appointment's start time forfeits the payment —
-  // functionally the same as not showing up. Only a cancellation made while
-  // there's still time to spare gets refunded.
-  const isPastStart = booking.startTime.getTime() <= Date.now();
-  const refund =
-    !isPastStart && booking.paymentStatus !== 'REFUNDED' ? Math.max(0, booking.amountPaidMinor) : 0;
+  // Money paid online that could be given back. Cash bookings have nothing to refund through us.
+  const paidOnline =
+    booking.paymentMethod !== 'CASH' &&
+    booking.amountPaidMinor > 0 &&
+    booking.paymentStatus !== 'REFUNDED';
+
+  // Cancelling less than FREE_CANCEL_HOURS before the start (or after it) isn't refunded
+  // automatically. The booking is cancelled and the customer's money is held while the business
+  // answers a refund request: approve → full refund, decline → the business keeps the payment.
+  if (paidOnline && !isFreeCancellation(booking.startTime)) {
+    return requestRefundOnCancel(booking);
+  }
+
+  // Early enough: the full amount goes back to the customer straight away.
+  const refund = paidOnline ? Math.max(0, booking.amountPaidMinor) : 0;
   const refunded = refund > 0 ? await refundPayment(booking.paymentRef, refund) : false;
 
   const updated = await prisma.booking.update({
@@ -755,50 +773,158 @@ async function cancelByCustomer(userId: string, bookingId: string) {
       userId: owner.userId,
       type: 'BOOKING_CANCELLED',
       title: 'Booking cancelled',
-      body:
-        'A customer cancelled their booking' +
-        (refunded
-          ? ` — ${formatINR(refund)} refunded`
-          : isPastStart && booking.amountPaidMinor > 0
-            ? ' — after the start time, so the payment was not refunded'
-            : ''),
+      body: 'A customer cancelled their booking' + (refunded ? ` — ${formatINR(refund)} refunded` : ''),
       entityType: 'BOOKING',
       entityId: bookingId,
     });
   }
   emailBookingEvent(bookingId, {
     kind: 'cancelledByCustomer',
-    note: refunded
-      ? `${formatINR(refund)} was refunded to the customer.`
-      : isPastStart && booking.amountPaidMinor > 0
-        ? 'Cancelled after the start time, so the payment was not refunded.'
-        : undefined,
+    note: refunded ? `${formatINR(refund)} was refunded to the customer.` : undefined,
   });
 
-  // Confirm the refund to the customer, explain why there isn't one when
-  // cancelling late, or flag a real Razorpay failure for manual follow-up.
-  if (isPastStart && booking.amountPaidMinor > 0) {
-    await notificationService.notify({
-      userId,
-      type: 'BOOKING_STATUS',
-      title: 'Booking cancelled',
-      body: "Your payment isn't refundable since you cancelled after the appointment's start time.",
-      entityType: 'BOOKING',
-      entityId: bookingId,
-    });
-  } else if (refund > 0) {
+  // Confirm the refund to the customer, or flag a real Razorpay failure for manual follow-up.
+  if (refund > 0) {
     await notificationService.notify({
       userId,
       type: 'BOOKING_STATUS',
       title: refunded ? 'Refund issued' : 'Refund pending',
       body: refunded
-        ? `${formatINR(refund)} has been refunded for your cancelled booking`
+        ? `${formatINR(refund)} has been refunded for your cancelled booking ${REFUND_SHOWS_UP}`
         : `Your cancelled booking's ${formatINR(refund)} refund is still being processed — contact support if it doesn't appear soon.`,
       entityType: 'BOOKING',
       entityId: bookingId,
     });
   }
 
+  return present(updated);
+}
+
+/** What a refund for this booking would send back to the customer. */
+const refundAmountOf = (b: { onlinePaidMinor: number; amountPaidMinor: number }) =>
+  Math.max(0, b.onlinePaidMinor > 0 ? b.onlinePaidMinor : b.amountPaidMinor);
+
+/**
+ * Late cancellation of a booking paid online: cancels it (the slot is freed) but keeps the money
+ * where it is and opens a refund request for the business to answer.
+ */
+async function requestRefundOnCancel(booking: {
+  id: string;
+  userId: string;
+  providerId: string;
+  onlinePaidMinor: number;
+  amountPaidMinor: number;
+}) {
+  const amount = refundAmountOf(booking);
+  const updated = await prisma.booking.update({
+    where: { id: booking.id },
+    data: {
+      status: 'CANCELLED',
+      // Not settled yet: it counts toward earnings only if the business declines the refund.
+      settledAt: null,
+      refundRequestStatus: 'REQUESTED',
+      refundRequestedAt: new Date(),
+    },
+    select: bookingSelect,
+  });
+
+  const owner = await prisma.provider.findUnique({
+    where: { id: booking.providerId },
+    select: { userId: true },
+  });
+  if (owner) {
+    await notificationService.notify({
+      userId: owner.userId,
+      type: 'BOOKING_CANCELLED',
+      title: 'Refund requested',
+      body: `A customer cancelled less than ${FREE_CANCEL_HOURS} hours before the start time and asked for a ${formatINR(amount)} refund. Approve or decline it from the booking.`,
+      entityType: 'BOOKING',
+      entityId: booking.id,
+    });
+  }
+  await notificationService.notify({
+    userId: booking.userId,
+    type: 'BOOKING_STATUS',
+    title: 'Refund requested',
+    body: `Your booking is cancelled. Because it was less than ${FREE_CANCEL_HOURS} hours before the start time, your ${formatINR(amount)} refund needs the business's approval. We'll tell you their decision.`,
+    entityType: 'BOOKING',
+    entityId: booking.id,
+  });
+  emailBookingEvent(booking.id, { kind: 'refundRequested', amountMinor: amount });
+
+  return present(updated);
+}
+
+/** The business answers a late-cancellation refund request: approve (full refund) or decline. */
+async function decideRefund(
+  providerId: string,
+  bookingId: string,
+  decision: 'APPROVE' | 'DECLINE',
+  reason?: string,
+) {
+  const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
+  if (!booking || booking.providerId !== providerId) throw ApiError.notFound('Booking not found');
+  if (booking.refundRequestStatus !== 'REQUESTED') {
+    throw ApiError.badRequest('There is no refund request waiting for an answer on this booking.');
+  }
+  const amount = refundAmountOf(booking);
+
+  if (decision === 'DECLINE') {
+    const note = reason?.trim() || null;
+    const updated = await prisma.booking.update({
+      where: { id: bookingId },
+      data: {
+        refundRequestStatus: 'DECLINED',
+        refundDecidedAt: new Date(),
+        refundDeclineReason: note,
+        // The business keeps the payment, so it counts as earned from today.
+        settledAt: new Date(),
+      },
+      select: providerBookingSelect,
+    });
+    await notificationService.notify({
+      userId: booking.userId,
+      type: 'BOOKING_STATUS',
+      title: 'Refund declined',
+      body: `The business declined your ${formatINR(amount)} refund request, so this payment is not refundable.${note ? ` Reason: ${note}` : ''}`,
+      entityType: 'BOOKING',
+      entityId: bookingId,
+    });
+    emailBookingEvent(bookingId, { kind: 'refundDeclined', amountMinor: amount, reason: note ?? undefined });
+    return present(updated);
+  }
+
+  // Approve. Claim the request first so a double tap can't refund twice, and hand it back if the
+  // gateway refuses so the business can try again.
+  const claimed = await prisma.booking.updateMany({
+    where: { id: bookingId, refundRequestStatus: 'REQUESTED' },
+    data: { refundRequestStatus: 'APPROVED' },
+  });
+  if (claimed.count === 0) {
+    throw ApiError.conflict('This refund request has already been answered.');
+  }
+  const refunded = await refundPayment(booking.paymentRef, amount);
+  if (!refunded) {
+    await prisma.booking.update({
+      where: { id: bookingId },
+      data: { refundRequestStatus: 'REQUESTED' },
+    });
+    throw ApiError.internal('The refund could not be processed right now. Please try again in a moment.');
+  }
+  const updated = await prisma.booking.update({
+    where: { id: bookingId },
+    data: { paymentStatus: 'REFUNDED', refundDecidedAt: new Date(), settledAt: new Date() },
+    select: providerBookingSelect,
+  });
+  await notificationService.notify({
+    userId: booking.userId,
+    type: 'BOOKING_STATUS',
+    title: 'Refund approved',
+    body: `The business approved your refund. ${formatINR(amount)} has been refunded ${REFUND_SHOWS_UP}`,
+    entityType: 'BOOKING',
+    entityId: bookingId,
+  });
+  emailBookingEvent(bookingId, { kind: 'refundApproved', amountMinor: amount });
   return present(updated);
 }
 
@@ -884,6 +1010,7 @@ export const bookingService = {
   listForOwner,
   updateStatus,
   cancelByCustomer,
+  decideRefund,
   rescheduleByCustomer,
   expireUnconfirmed,
 };

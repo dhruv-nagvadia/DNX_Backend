@@ -24,7 +24,10 @@ import {
 } from '@/modules/product/product.validation';
 import { orderController } from '@/modules/order/order.controller';
 import { updateOrderStatusSchema } from '@/modules/order/order.validation';
-import { updateBookingStatusSchema } from '@/modules/booking/booking.validation';
+import {
+  decideRefundSchema,
+  updateBookingStatusSchema,
+} from '@/modules/booking/booking.validation';
 import { reviewController } from '@/modules/review/review.controller';
 import { replyToReviewSchema } from '@/modules/review/review.validation';
 import { couponController } from '@/modules/coupon/coupon.controller';
@@ -124,6 +127,11 @@ providerRoutes.patch(
   '/businesses/:id/bookings/:bookingId',
   validate(updateBookingStatusSchema),
   providerController.updateBooking,
+);
+providerRoutes.post(
+  '/businesses/:id/bookings/:bookingId/refund',
+  validate(decideRefundSchema),
+  providerController.decideBookingRefund,
 );
 providerRoutes.post(
   '/businesses/:id/bookings/:bookingId/collect',

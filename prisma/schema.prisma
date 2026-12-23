@@ -103,6 +103,14 @@ enum PaymentStatus {
   REFUNDED
 }
 
+// A customer who cancels less than FREE_CANCEL_HOURS before the start time isn't refunded
+// automatically: the cancellation creates a refund request the business answers.
+enum RefundRequestStatus {
+  REQUESTED // waiting for the business to approve or decline
+  APPROVED // the business agreed — the payment was refunded in full
+  DECLINED // the business declined — the payment stays with the business
+}
+
 enum PaymentMethod {
   ONLINE
   CASH
@@ -591,6 +599,14 @@ model Booking {
   // When it reached a final state (completed / cancelled / no-show) — the
   // date its earnings are counted on.
   settledAt       DateTime?
+
+  // Late cancellation (inside the free-cancel window): the customer's request for the money back.
+  // Null on every booking that never needed one.
+  refundRequestStatus RefundRequestStatus?
+  refundRequestedAt   DateTime?
+  refundDecidedAt     DateTime?
+  // The business's note when it declines (shown to the customer).
+  refundDeclineReason String?
 
   // Appointment reminders already sent to the customer (scheduler sentinels —
   // keeps each one to a single send). Cleared when the booking is rescheduled.

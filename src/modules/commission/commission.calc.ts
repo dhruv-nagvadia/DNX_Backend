@@ -23,6 +23,12 @@ export interface LedgerRecord {
   onlinePaidMinor: number;
   /** Gateway fee charged on this sale's online payment (snapshot when paid). */
   gatewayFeeMinor: number;
+  /**
+   * A late cancellation waiting on the business's refund decision. The money is neither earned nor
+   * refunded yet, so it counts for nothing until the answer: approved → refunded (nothing earned),
+   * declined → the business keeps it.
+   */
+  refundPending?: boolean;
 }
 
 export type LedgerState = 'EARNED' | 'UPCOMING' | 'NONE';
@@ -120,6 +126,19 @@ export function settledAtFor(status: string): Date | undefined {
 export function settle(rec: LedgerRecord): LedgerEntry {
   const total = Math.max(0, rec.amountMinor);
   const finished = isFinished(rec.status);
+
+  if (rec.refundPending) {
+    return {
+      state: 'NONE',
+      keptMinor: 0,
+      commissionMinor: 0,
+      providerFeeMinor: 0,
+      earningMinor: 0,
+      payableMinor: 0,
+      onlineHeldMinor: 0,
+      cashMinor: 0,
+    };
+  }
 
   let kept: number;
   if (!finished) kept = total;

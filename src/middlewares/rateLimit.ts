@@ -36,6 +36,19 @@ export const authLimiter = rateLimit({
 });
 
 /**
+ * Place search / address lookups on the provider's location map. A provider typing a search sends a
+ * few requests, so this is generous per person but stops one address hammering a paid service.
+ */
+export const placeSearchLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many searches. Please wait a moment and try again.' },
+  skip: skipInDev,
+});
+
+/**
  * Sign-up email codes (send + verify). Each code also has its own attempt cap and a resend
  * cooldown on the server, so this only needs to stop one address spraying many mailboxes.
  */

@@ -37,6 +37,15 @@ export const rescheduleBookingSchema = z.object({
   }),
 });
 
+// The business answers a late-cancellation refund request.
+export const decideRefundSchema = z.object({
+  body: z.object({
+    decision: z.enum(['APPROVE', 'DECLINE']),
+    // Optional note shown to the customer when declining.
+    reason: z.string().max(500).optional(),
+  }),
+});
+
 // Provider-driven status changes only (customers use the cancel route).
 export const updateBookingStatusSchema = z.object({
   body: z.object({

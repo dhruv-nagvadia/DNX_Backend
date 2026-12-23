@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { isEmailConfigured, sendEmail } from '@/lib/email';
 import { logger } from '@/utils/logger';
 import { formatINR } from './notification.service';
+import { FREE_CANCEL_HOURS, REFUND_SHOWS_UP } from '@/utils/refund';
 import { DetailRow, formatDateTimeIST, simpleEmailHtml } from './emailTemplates';
 
 /**
@@ -23,7 +24,13 @@ export type BookingEmailEvent =
   /** Customer cancelled → owner. */
   | { kind: 'cancelledByCustomer'; note?: string }
   /** Customer moved it → owner. */
-  | { kind: 'rescheduledByCustomer'; previousStart: Date };
+  | { kind: 'rescheduledByCustomer'; previousStart: Date }
+  /** Customer cancelled too late for an automatic refund and asked for one → customer + owner. */
+  | { kind: 'refundRequested'; amountMinor: number }
+  /** Business approved the refund request → customer. */
+  | { kind: 'refundApproved'; amountMinor: number }
+  /** Business declined the refund request → customer. */
+  | { kind: 'refundDeclined'; amountMinor: number; reason?: string };
 
 const STATUS_LABEL: Record<BookingStatus, string> = {
   PENDING: 'Awaiting confirmation',
@@ -163,6 +170,33 @@ async function send(bookingId: string, event: BookingEmailEvent): Promise<void> 
         `Booking cancelled by customer — ${b.service.name}`,
         `${b.user.fullName} cancelled their booking at ${biz}.`,
         event.note,
+      );
+      break;
+    case 'refundRequested':
+      await Promise.all([
+        customer(
+          `Refund requested — ${b.service.name}`,
+          `Your booking with ${biz} is cancelled. Because it was less than ${FREE_CANCEL_HOURS} hours before the start time, your ${formatINR(event.amountMinor)} refund needs the business's approval.`,
+          "We'll email you as soon as they decide. If they approve it, you get the full amount back.",
+        ),
+        owner(
+          `Refund requested — ${b.service.name}`,
+          `${b.user.fullName} cancelled their booking at ${biz} less than ${FREE_CANCEL_HOURS} hours before the start time and asked for a ${formatINR(event.amountMinor)} refund.`,
+          'Open the booking in your Saral dashboard to approve or decline the refund.',
+        ),
+      ]);
+      break;
+    case 'refundApproved':
+      await customer(
+        `Refund approved — ${b.service.name}`,
+        `${biz} approved your refund request. ${formatINR(event.amountMinor)} has been refunded ${REFUND_SHOWS_UP}.`,
+      );
+      break;
+    case 'refundDeclined':
+      await customer(
+        `Refund declined — ${b.service.name}`,
+        `${biz} declined your refund request for ${formatINR(event.amountMinor)}, so this payment is not refundable.`,
+        event.reason ? `Reason: ${event.reason}` : undefined,
       );
       break;
     case 'rescheduledByCustomer':

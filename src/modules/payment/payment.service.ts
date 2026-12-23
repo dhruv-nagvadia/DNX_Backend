@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { env } from '@/config';
 import { ApiError } from '@/utils/ApiError';
 import { isRazorpayConfigured, razorpay, refundPayment, assertPaymentsAvailable, assertRealPaymentRef, canSimulatePayments, gatewayCall } from '@/lib/razorpay';
+import { REFUND_SHOWS_UP } from '@/utils/refund';
 import { orderService, OrderPlan } from '@/modules/order/order.service';
 import { bookingService, HOLD_MS } from '@/modules/booking/booking.service';
 import { CartCheckoutInput, CreateOrderInput } from '@/modules/order/order.types';
@@ -378,7 +379,7 @@ async function finalizeCartPlans(
       type: 'ORDER_STATUS',
       title: 'Order not placed',
       body: refunded
-        ? `Your order from ${plan.businessName} couldn't be placed, so ${formatINR(charge)} is being refunded.`
+        ? `Your order from ${plan.businessName} couldn't be placed, so ${formatINR(charge)} is being refunded ${REFUND_SHOWS_UP}.`
         : `Your order from ${plan.businessName} couldn't be placed. Your ${formatINR(charge)} refund is still being processed — contact support if it doesn't appear soon.`,
     });
   }

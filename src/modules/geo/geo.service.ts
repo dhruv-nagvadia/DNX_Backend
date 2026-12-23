@@ -1,6 +1,7 @@
 import { logger } from '@/utils/logger';
 
-import { PlaceResult, ReverseGeocodeResult } from './geo.types';
+import * as google from './geo.google';
+import { PlaceResult, PlaceSuggestion, ReverseGeocodeResult } from './geo.types';
 
 interface NominatimAddress {
   road?: string;
@@ -29,7 +30,20 @@ const USER_AGENT = 'DNX-Provider-App/1.0';
  * Indian addresses. Called server-side because Nominatim doesn't send CORS
  * headers, so the browser can't call it directly.
  */
-async function reverseGeocode(lat: number, lng: number): Promise<ReverseGeocodeResult> {
+async function reverseGeocode(
+  lat: number,
+  lng: number,
+  precise = false,
+): Promise<ReverseGeocodeResult> {
+  // `precise` is the provider's "pin your business" map: street-level Google data. Everyone else
+  // (the customer app's location label) stays on the free service, so it can't use up the quota.
+  if (precise && google.googleEnabled()) {
+    try {
+      return await google.reverse(lat, lng);
+    } catch (e) {
+      logger.warn(`[geo] google reverse failed, using OpenStreetMap: ${String(e)}`);
+    }
+  }
   const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&addressdetails=1&zoom=17`;
   const res = await fetch(url, {
     headers: { 'User-Agent': USER_AGENT, 'Accept-Language': 'en' },
@@ -244,7 +258,7 @@ async function searchNominatim(query: string): Promise<PlaceResult[]> {
  * Each result carries coordinates plus the address parts, so picking one can fill the whole form.
  * `near` ranks places close to the provider first; without it the default city is used.
  */
-async function searchPlaces(
+async function searchOpenStreetMap(
   query: string,
   near?: { lat: number; lng: number },
 ): Promise<PlaceResult[]> {
@@ -287,4 +301,36 @@ async function searchPlaces(
   return items;
 }
 
-export const geoService = { reverseGeocode, forwardGeocode, searchPlaces };
+/**
+ * The "pin your business" search box. Uses Google when a key is set (far better coverage of small
+ * Indian areas) and the free OpenStreetMap search otherwise, or if Google fails or is over its
+ * daily limit. Google rows carry a `placeId`; resolve the picked one with `placeDetails`.
+ */
+async function searchPlaces(
+  query: string,
+  near?: { lat: number; lng: number },
+  session?: string,
+): Promise<PlaceSuggestion[]> {
+  if (google.googleEnabled()) {
+    try {
+      const found = await google.autocomplete(query.trim(), near ?? DEFAULT_BIAS, session);
+      if (found.length > 0) return found; // not cached: Google's terms don't allow storing results
+    } catch (e) {
+      logger.warn(`[geo] google search failed, using OpenStreetMap: ${String(e)}`);
+    }
+  }
+  return searchOpenStreetMap(query, near);
+}
+
+/** Coordinates and address for a Google suggestion the provider picked (ends the billing session). */
+async function placeDetails(placeId: string, session?: string): Promise<PlaceResult | null> {
+  if (!google.googleEnabled()) return null;
+  try {
+    return await google.placeDetails(placeId, session);
+  } catch (e) {
+    logger.warn(`[geo] google place lookup failed: ${String(e)}`);
+    return null;
+  }
+}
+
+export const geoService = { reverseGeocode, forwardGeocode, searchPlaces, placeDetails };

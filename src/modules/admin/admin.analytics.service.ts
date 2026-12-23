@@ -73,8 +73,21 @@ async function overview() {
     prisma.user.count({
       where: { role: Role.PROVIDER, createdAt: { gte: prev30Start, lt: since30 } },
     }),
-    prisma.booking.aggregate({ _sum: { amountPaidMinor: true } }),
-    prisma.order.aggregate({ _sum: { amountPaidMinor: true } }),
+    // Revenue = money actually kept. A refunded payment (declined/cancelled booking) is returned
+    // to the customer, so it doesn't count; forfeited payments (no-shows, declined late-cancellation refunds) do.
+    // Same rule as the provider Earnings ledger.
+    prisma.booking.aggregate({
+      _sum: { amountPaidMinor: true },
+      where: {
+        paymentStatus: { not: 'REFUNDED' },
+        // A late cancellation still waiting on the business's refund decision isn't kept yet.
+        OR: [{ refundRequestStatus: null }, { refundRequestStatus: { not: 'REQUESTED' } }],
+      },
+    }),
+    prisma.order.aggregate({
+      _sum: { amountPaidMinor: true, refundedMinor: true },
+      where: { paymentStatus: { not: 'REFUNDED' } },
+    }),
     prisma.user.findMany({
       where: { role: Role.USER, createdAt: { gte: since14 } },
       select: { createdAt: true },
@@ -94,7 +107,9 @@ async function overview() {
       orders: totalOrders,
     },
     revenueMinor:
-      (bookingRevenue._sum.amountPaidMinor ?? 0) + (orderRevenue._sum.amountPaidMinor ?? 0),
+      (bookingRevenue._sum.amountPaidMinor ?? 0) +
+      (orderRevenue._sum.amountPaidMinor ?? 0) -
+      (orderRevenue._sum.refundedMinor ?? 0),
     last30Days: {
       newCustomers: newCustomers30,
       newProviders: newProviders30,

@@ -83,6 +83,23 @@ const updateBooking = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, booking, 'Booking updated');
 });
 
+// Provider approves or declines a customer's late-cancellation refund request.
+const decideBookingRefund = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.user) throw ApiError.unauthorized();
+  await providerService.getMineById(req.user.sub, req.params.id); // ownership check
+  const booking = await bookingService.decideRefund(
+    req.params.id,
+    req.params.bookingId,
+    req.body.decision,
+    req.body.reason,
+  );
+  sendSuccess(
+    res,
+    booking,
+    req.body.decision === 'APPROVE' ? 'Refund approved' : 'Refund declined',
+  );
+});
+
 // Provider marks the outstanding cash balance as collected (cash / partial-remaining).
 const collectBookingPayment = asyncHandler(async (req: Request, res: Response) => {
   if (!req.user) throw ApiError.unauthorized();
@@ -143,6 +160,7 @@ export const providerController = {
   listAllBookings,
   updateBooking,
   collectBookingPayment,
+  decideBookingRefund,
   listDateHours,
   setDateHour,
   deleteDateHour,

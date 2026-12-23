@@ -2,6 +2,7 @@ import { OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
 import { isRazorpayConfigured, refundPayment } from '@/lib/razorpay';
+import { REFUND_SHOWS_UP } from '@/utils/refund';
 import { notificationService, formatINR } from '@/modules/notification/notification.service';
 import {
   platformCouponService,
@@ -487,7 +488,7 @@ async function cancelByCustomer(userId: string, orderId: string) {
       type: 'ORDER_STATUS',
       title: refunded ? 'Partial refund issued' : 'Refund pending',
       body: refunded
-        ? `${formatINR(refund)} has been refunded; ${formatINR(forfeited)} isn't refundable since those items were already being prepared.`
+        ? `${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}; ${formatINR(forfeited)} isn't refundable since those items were already being prepared.`
         : `Your cancelled order's ${formatINR(refund)} refund is still being processed — contact support if it doesn't appear soon.`,
       entityType: 'ORDER',
       entityId: orderId,
@@ -498,7 +499,7 @@ async function cancelByCustomer(userId: string, orderId: string) {
       type: 'ORDER_STATUS',
       title: refunded ? 'Refund issued' : 'Refund pending',
       body: refunded
-        ? `${formatINR(refund)} has been refunded for your cancelled order`
+        ? `${formatINR(refund)} has been refunded for your cancelled order ${REFUND_SHOWS_UP}`
         : `Your cancelled order's ${formatINR(refund)} refund is still being processed — contact support if it doesn't appear soon.`,
       entityType: 'ORDER',
       entityId: orderId,
@@ -600,7 +601,7 @@ async function updateStatus(userId: string, orderId: string, status: OrderStatus
   if (status === 'CANCELLED') {
     if (refund > 0) {
       body = refunded
-        ? `Your order was cancelled — ${formatINR(refund)} will be refunded`
+        ? `Your order was cancelled — ${formatINR(refund)} has been refunded ${REFUND_SHOWS_UP}`
         : `Your order was cancelled — your ${formatINR(refund)} refund is still being processed`;
     }
     if (cancelReason) body += `: ${cancelReason}`;
