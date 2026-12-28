@@ -4,10 +4,14 @@ import { env } from '@/config';
 import { logger } from '@/utils/logger';
 
 const smtpConfigured = () => !!env.SMTP_USER && !!env.SMTP_PASS;
+const brevoConfigured = () => !!env.BREVO_API_KEY && !!env.BREVO_SENDER_EMAIL;
 
-/** True when an SMTP login or a Resend API key is set; otherwise sends are skipped (logged only). */
+/** How long to wait on the email provider before giving up, so a stuck connection can't hang a request. */
+const SEND_TIMEOUT_MS = 10_000;
+
+/** True when Brevo, an SMTP login or a Resend API key is set; otherwise sends are skipped (logged only). */
 export function isEmailConfigured(): boolean {
-  return smtpConfigured() || !!env.RESEND_API_KEY;
+  return brevoConfigured() || smtpConfigured() || !!env.RESEND_API_KEY;
 }
 
 let smtp: Transporter | null = null;
@@ -20,6 +24,10 @@ function smtpTransport(): Transporter {
       secure: env.SMTP_PORT === 465,
       // Google shows app passwords as "abcd efgh ijkl mnop"; the spaces aren't part of the password.
       auth: { user: env.SMTP_USER?.trim(), pass: env.SMTP_PASS?.replace(/\s+/g, '') },
+      // Fail in seconds (not nodemailer's 2 minutes) when the host blocks outgoing SMTP.
+      connectionTimeout: SEND_TIMEOUT_MS,
+      greetingTimeout: SEND_TIMEOUT_MS,
+      socketTimeout: SEND_TIMEOUT_MS * 2,
     });
   }
   return smtp;
@@ -51,6 +59,34 @@ export async function sendEmail(
       { to, subject, devPreview },
     );
     return false;
+  }
+  if (brevoConfigured()) {
+    try {
+      // HTTPS (port 443), so it works on hosts that block SMTP. Brevo answers 201 when it accepts the mail.
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': env.BREVO_API_KEY as string,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: env.BREVO_SENDER_NAME, email: env.BREVO_SENDER_EMAIL },
+          to: [{ email: to }],
+          subject,
+          htmlContent: html,
+        }),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        logger.error('Brevo email send failed', { to, subject, status: res.status, body: await res.text() });
+        return false;
+      }
+      return true;
+    } catch (err) {
+      logger.error('Brevo email send failed', { to, subject, err });
+      return false;
+    }
   }
   if (smtpConfigured()) {
     try {

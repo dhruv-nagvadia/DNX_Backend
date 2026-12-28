@@ -45,6 +45,12 @@ const envSchema = z.object({
   SMTP_PORT: z.coerce.number().default(465),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
+  // Optional: send mail through Brevo's HTTPS API. Unlike SMTP it is not blocked on Render's free plan,
+  // and it can deliver to any address from one verified sender (no domain needed). When set it wins
+  // over SMTP and Resend.
+  BREVO_API_KEY: z.string().optional(),
+  BREVO_SENDER_EMAIL: z.string().optional(),
+  BREVO_SENDER_NAME: z.string().default('Saral'),
   // Google Maps Platform key for the server-side place search + address lookup (Places API (New)
   // and Geocoding API only). Without it, location search falls back to free OpenStreetMap data.
   GOOGLE_MAPS_SERVER_KEY: z.string().optional(),
