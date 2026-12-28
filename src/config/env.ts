@@ -39,8 +39,8 @@ const envSchema = z.object({
   // before you've signed up for Resend and added a real key.
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().default('Saral <onboarding@resend.dev>'),
-  // Optional: send mail through an SMTP account (e.g. a Gmail address + app password) instead of
-  // Resend. Lets codes reach any recipient before you own a domain. When both are set, SMTP wins.
+  // SMTP is switched off in src/lib/email.ts (Render's free plan blocks it); these stay so the code can be
+  // re-enabled. Use BREVO_* below instead.
   SMTP_HOST: z.string().default('smtp.gmail.com'),
   SMTP_PORT: z.coerce.number().default(465),
   SMTP_USER: z.string().optional(),
