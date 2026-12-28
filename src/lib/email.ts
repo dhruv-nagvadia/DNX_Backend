@@ -9,6 +9,13 @@ const brevoConfigured = () => !!env.BREVO_API_KEY && !!env.BREVO_SENDER_EMAIL;
 /** How long to wait on the email provider before giving up, so a stuck connection can't hang a request. */
 const SEND_TIMEOUT_MS = 10_000;
 
+/** Which provider sendEmail() will use (name only — never the key), for the startup log. */
+export function activeEmailProvider(): 'brevo' | 'smtp' | 'resend' | 'none' {
+  if (brevoConfigured()) return 'brevo';
+  if (smtpConfigured()) return 'smtp';
+  return env.RESEND_API_KEY ? 'resend' : 'none';
+}
+
 /** True when Brevo, an SMTP login or a Resend API key is set; otherwise sends are skipped (logged only). */
 export function isEmailConfigured(): boolean {
   return brevoConfigured() || smtpConfigured() || !!env.RESEND_API_KEY;

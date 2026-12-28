@@ -4,6 +4,7 @@ import { createApp } from './app';
 import { env } from '@/config';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/utils/logger';
+import { activeEmailProvider } from '@/lib/email';
 import { initPush } from '@/lib/push';
 import { checkRazorpayKeys, logPaymentConfig } from '@/lib/razorpay';
 import { startScheduler, stopScheduler } from '@/jobs/scheduler';
@@ -22,6 +23,7 @@ async function bootstrap() {
   const app = createApp();
   const server = app.listen(env.PORT, () => {
     logger.info(`API listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
+    logger.info(`Email provider: ${activeEmailProvider()}`);
     if (env.SCHEDULER_ENABLED) startScheduler();
   });
 
