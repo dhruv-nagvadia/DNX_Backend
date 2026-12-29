@@ -12,6 +12,8 @@ const fullNameSchema = z
   .string()
   .trim()
   .min(2, 'Enter your full name')
+  // Very long names break invoices, emails and profile headers.
+  .max(80, 'Name is too long — use 80 characters or fewer')
   .refine((v) => /\p{L}/u.test(v), 'Enter a valid name — it must include letters');
 
 export const registerSchema = z.object({
