@@ -85,12 +85,10 @@ const changePassword = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, null, 'Password updated');
 });
 
-// "Always succeeds" response regardless of whether the email is registered —
-// the service already no-ops silently for an unknown/inactive account, so
-// the controller never has anything account-specific to branch on here.
+// The service answers 404 when no account owns the email and 422 when the mail can't be sent.
 const requestPasswordResetCustomer = asyncHandler(async (req: Request, res: Response) => {
   await authService.requestPasswordReset(req.body.email, Role.USER);
-  sendSuccess(res, null, 'If that email is registered, a reset code has been sent');
+  sendSuccess(res, null, 'Reset code sent');
 });
 
 const resetPasswordCustomer = asyncHandler(async (req: Request, res: Response) => {
@@ -100,7 +98,7 @@ const resetPasswordCustomer = asyncHandler(async (req: Request, res: Response) =
 
 const requestPasswordResetProvider = asyncHandler(async (req: Request, res: Response) => {
   await authService.requestPasswordReset(req.body.email, Role.PROVIDER);
-  sendSuccess(res, null, 'If that email is registered, a reset code has been sent');
+  sendSuccess(res, null, 'Reset code sent');
 });
 
 const resetPasswordProvider = asyncHandler(async (req: Request, res: Response) => {

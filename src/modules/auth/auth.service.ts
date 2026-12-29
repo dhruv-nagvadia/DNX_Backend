@@ -391,7 +391,12 @@ const otpEmailHtml = (otp: string) => `
  */
 async function requestPasswordReset(email: string, role: Role): Promise<void> {
   const user = await findAccountByEmail(email, role);
-  if (!user || !user.isActive) return;
+  // Say so when there is no account, instead of pretending a code was sent (the user would wait for nothing).
+  if (!user || !user.isActive) {
+    throw ApiError.notFound(
+      "We couldn't find an account with this email. Check the address, or sign up first.",
+    );
+  }
 
   const otp = String(Math.floor(100000 + Math.random() * 900000));
   const resetOtpHash = await bcrypt.hash(otp, SALT_ROUNDS);
@@ -404,7 +409,12 @@ async function requestPasswordReset(email: string, role: Role): Promise<void> {
     },
   });
 
-  await sendEmail(user.email, 'Your Saral password reset code', otpEmailHtml(otp), otp);
+  const sent = await sendEmail(user.email, 'Your Saral password reset code', otpEmailHtml(otp), otp);
+  // With no email provider set up, local development still works (the code is in the server log).
+  if (!sent && !(isDev && !isEmailConfigured())) {
+    // 422 rather than 503: the apps replace every 5xx message with a generic one, and this text is the useful part.
+    throw new ApiError(422, "We couldn't send the code. Please try again in a moment.");
+  }
 }
 
 /** Verifies the emailed code and sets a new password. */
